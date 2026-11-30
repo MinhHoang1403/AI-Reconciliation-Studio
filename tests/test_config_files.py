@@ -103,6 +103,31 @@ def test_table_kind_cannot_use_an_unknown_field(config_copy: Path) -> None:
         config_files.table_kinds()
 
 
+def test_missing_or_unbalanced_weights_are_refused(config_copy: Path) -> None:
+    """Thiếu một trọng số thì điểm khớp hỏng giữa lúc đối soát: phải báo ngay khi đọc tệp."""
+    edit(config_copy, "rules/reconciliation.json",
+         lambda data: data["score_match"]["weights"].pop("name"))
+    with pytest.raises(config_files.ConfigError, match="score_match.weights: .*date, key, name"):
+        config_files.reconciliation_rules()
+    edit(config_copy, "rules/reconciliation.json",
+         lambda data: data["score_match"]["weights"].update(name=0.5))
+    with pytest.raises(config_files.ConfigError, match="cộng lại bằng 1"):
+        config_files.reconciliation_rules()
+
+
+def test_scope_fields_must_be_known_fields(config_copy: Path) -> None:
+    edit(config_copy, "rules/reconciliation.json",
+         lambda data: data["scope"].update(fields=["hinh_thuc"]))
+    with pytest.raises(config_files.ConfigError, match="hinh_thuc"):
+        config_files.reconciliation_rules()
+
+
+def test_broken_response_schema_is_found_at_startup(config_copy: Path) -> None:
+    (config_copy / "schemas/recon-explain-response.json").write_text("[1, 2", encoding="utf-8")
+    with pytest.raises(config_files.ConfigError, match="recon-explain-response.json"):
+        config_files.check_all()
+
+
 def test_unknown_matching_round_is_refused(config_copy: Path) -> None:
     edit(config_copy, "rules/reconciliation.json",
          lambda data: data["rounds"].append({"round": "ai_guess", "enabled": True}))

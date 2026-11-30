@@ -18,7 +18,14 @@ USER = "Người dùng"
 
 
 def table_label(table: DatasetTable) -> str:
-    """Tên dễ đọc của một bảng: tên bộ dữ liệu, kèm sheet nếu có."""
+    """Tên dễ đọc của một bảng: tên bộ dữ liệu, kèm sheet nếu có.
+
+    Bộ dữ liệu có thể vừa bị xóa (xóa bộ dữ liệu, xóa phiên) giữa lúc một yêu cầu khác đang
+    đọc bảng của nó: bảng còn trong lần đọc trước nhưng bộ dữ liệu đã mất. Khi đó trả nhãn
+    "đã xóa" thay vì lỗi 500 (từng gặp khi trang Đối soát hỏi trạng thái chuỗi lúc xóa phiên).
+    """
+    if table.dataset is None:
+        return "(bảng đã xóa)"
     name = table.dataset.name
     return f"{name} › {table.sheet_name}" if table.sheet_name else name
 

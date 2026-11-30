@@ -2,14 +2,15 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { expect, test, type APIRequestContext } from "@playwright/test";
+import { type APIRequestContext } from "@playwright/test";
+
+import { expect, test } from "./fresh-workspace";
 
 import { horizontalOverflow } from "./layout";
 
 // Kiểm luồng đối soát theo kỳ trên dịch vụ thật: bốn tệp kỳ 1 → một nút chạy cả chuỗi →
 // "Tất cả cần xử lý" gộp ngoại lệ của các cặp → chọn cặp đúng cho ca mơ hồ → xem chờ tiền về.
-// Chỉ xóa đúng bộ dữ liệu do bài này tạo; tệp mẫu đã có sẵn thì bỏ qua để không đụng dữ liệu
-// của người dùng.
+// Chạy trong phiên làm việc trống riêng (fresh-workspace.ts), xóa khi xong.
 
 const FIXTURES = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../tests/fixtures/sales");
 const XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
@@ -51,8 +52,9 @@ test("đối soát cả chuỗi của một kỳ, chọn cặp cho ca mơ hồ",
     await page.goto("/doi-soat");
     await page.getByRole("button", { name: /Đối soát cả chuỗi|Chạy lại cả chuỗi/ }).click();
 
-    // Bộ mẫu kỳ 1: 4 cặp nối được, 10 ca cần xem, mọi cặp đạt kiểm chứng.
-    await expect(page.getByRole("heading", { name: "Cần bạn xem 10 ca" })).toBeVisible({ timeout: 60_000 });
+    // Bộ mẫu kỳ 1: 4 cặp nối được, 11 ca cần xem (10 ngoại lệ của đáp án + nhóm "hai đơn, một
+    // lần chuyển, không ghi mã" chỉ trùng tổng tiền nên chờ xác nhận), mọi cặp đạt kiểm chứng.
+    await expect(page.getByRole("heading", { name: "Cần bạn xem 11 ca" })).toBeVisible({ timeout: 60_000 });
     await expect(page.locator(".chain__pair")).toHaveCount(4);
     await expect(page.getByText("Cả 4 cặp đều đạt bốn phép kiểm độc lập.")).toBeVisible();
 
@@ -63,8 +65,9 @@ test("đối soát cả chuỗi của một kỳ, chọn cặp cho ca mơ hồ",
     await expect(page.locator(".recon-group").filter({ hasText: "Cần bạn chọn" })).toHaveCount(0, {
       timeout: 60_000,
     });
-    // Đơn không được chọn trở thành "Chỉ có ở A".
-    const onlyA = page.locator(".recon-group").filter({ hasText: "Chỉ có ở A" });
+    // Đơn không được chọn trở thành "Thiếu tiền về" (tên nhóm "chỉ có ở bảng ghi nhận" khi gộp
+    // nhiều cặp của chuỗi).
+    const onlyA = page.locator(".recon-group").filter({ hasText: "Thiếu tiền về" });
     await expect(onlyA).toContainText("HD000119");
 
     // Ghép tay: đơn HD000142 (cổng thanh toán không có giao dịch) ghép với một dòng chưa ghép.
@@ -76,7 +79,7 @@ test("đối soát cả chuỗi của một kỳ, chọn cặp cho ca mơ hồ",
     const manual = page.locator(".result").filter({ hasText: "HD000142" }).filter({ hasText: "Bạn đã chọn cặp này" });
     await expect(manual).toBeVisible({ timeout: 60_000 });
 
-    // Gỡ ghép lại qua hộp xác nhận: đơn trở về "Chỉ có ở A".
+    // Gỡ ghép lại qua hộp xác nhận: đơn trở về "Thiếu tiền về".
     await manual.locator(".result__actions").getByRole("button", { name: "Gỡ ghép" }).click();
     await page.getByRole("dialog").getByRole("button", { name: "Gỡ ghép" }).click();
     await expect(onlyA.locator(".result").filter({ hasText: "HD000142" })).toBeVisible({ timeout: 60_000 });

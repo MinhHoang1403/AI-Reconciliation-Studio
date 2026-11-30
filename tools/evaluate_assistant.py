@@ -7,8 +7,10 @@ giờ được bấm, nên dữ liệu không bị thay đổi. Mỗi lượt c�
     uv run --locked python tools/evaluate_assistant.py            # app ở 127.0.0.1:18180
     uv run --locked python tools/evaluate_assistant.py --only 6,25 --keep
 
-Chuẩn bị tự động: tải 4 tệp kỳ 1 của bộ mẫu bán hàng và tệp sao-ke-cai-lenh.csv (tải trùng thì
-dùng bản đã có), chờ làm sạch xong, đối soát cả chuỗi kỳ 1 nếu chưa có. Mốc đạt của Giai đoạn 6:
+Chuẩn bị tự động: tạo một phiên làm việc trống riêng (không đụng dữ liệu của người dùng), tải 4
+tệp kỳ 1 của bộ mẫu bán hàng và tệp sao-ke-cai-lenh.csv, chờ làm sạch xong, đối soát cả chuỗi
+kỳ 1. Đo xong thì xóa phiên; --keep giữ phiên (và các cuộc trò chuyện) để xem lại trên giao
+diện; --workspace <mã> dùng một phiên có sẵn (cần cho --rejudge). Mốc đạt của Giai đoạn 6:
 ≥ 90% câu đạt (docs/PLAN.md).
 """
 
@@ -52,6 +54,10 @@ DEFAULT_PAUSE = 5.0
 class Api:
     def __init__(self, base: str) -> None:
         self.base = base.rstrip("/")
+        self.workspace: str | None = None  # gửi kèm X-Workspace-Id khi có
+
+    def _headers(self, extra: dict[str, str]) -> dict[str, str]:
+        return {**extra, **({"X-Workspace-Id": self.workspace} if self.workspace else {})}
 
     def call(self, method: str, path: str, body: Any = None) -> Any:
         data = None if body is None else json.dumps(body).encode()
@@ -59,7 +65,7 @@ class Api:
             self.base + path,
             data=data,
             method=method,
-            headers={"Content-Type": "application/json"} if data else {},
+            headers=self._headers({"Content-Type": "application/json"} if data else {}),
         )
         with urllib.request.urlopen(request, timeout=60) as reply:
             raw = reply.read()
@@ -79,7 +85,7 @@ class Api:
             self.base + "/api/datasets",
             data=body,
             method="POST",
-            headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+            headers=self._headers({"Content-Type": f"multipart/form-data; boundary={boundary}"}),
         )
         with urllib.request.urlopen(request, timeout=120) as reply:
             return json.loads(reply.read())
@@ -199,7 +205,10 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--base", default="http://127.0.0.1:18180")
     parser.add_argument("--only", help="Chỉ chạy các câu này, ví dụ 6,25")
-    parser.add_argument("--keep", action="store_true", help="Giữ lại các cuộc trò chuyện đo")
+    parser.add_argument(
+        "--keep", action="store_true", help="Giữ lại phiên đo và các cuộc trò chuyện để xem lại"
+    )
+    parser.add_argument("--workspace", help="Mã một phiên làm việc có sẵn để đo trong đó")
     parser.add_argument("--out", type=Path, help="Ghi kết quả chi tiết ra tệp JSON")
     parser.add_argument(
         "--rejudge",
@@ -212,6 +221,7 @@ def main() -> int:
     options = parser.parse_args()
 
     api = Api(options.base)
+    api.workspace = options.workspace
     prompts = json.loads(PROMPTS.read_text(encoding="utf-8"))["prompts"]
     if options.only:
         wanted = {int(item) for item in options.only.split(",")}
@@ -230,11 +240,41 @@ def main() -> int:
             print(f"{'ĐẠT' if not problems else 'SAI'} #{prompt['id']:>2} {problems or ''}")
         print(f"\nChấm lại: đạt {ok}/{len(prompts)} câu ({ok / max(len(prompts), 1):.0%}).")
         return 0
+    created = None
     try:
+        if api.workspace is None:
+            # Phiên trống riêng: dữ liệu và cuộc trò chuyện đo không lẫn vào phiên của người dùng.
+            created = api.call(
+                "POST", "/api/workspaces", {"name": f"Đo AI Assistant {time.strftime('%H%M%S')}"}
+            )["id"]
+            api.workspace = created
         prepare(api)
     except urllib.error.URLError as error:
         print(f"Không kết nối được app ở {options.base}: {error}", file=sys.stderr)
         return 2
+    try:
+        return _run(api, prompts, options)
+    finally:
+        if created and not options.keep:
+            _delete_workspace(api, created)
+        elif created:
+            print(f"Đã giữ phiên đo {created} (mở trên giao diện bằng bộ chọn phiên).")
+
+
+def _delete_workspace(api: Api, workspace_id: str) -> None:
+    """Xóa phiên đo; phiên còn việc chạy nền (409) thì chờ rồi thử lại."""
+    api.workspace = None
+    for _ in range(30):
+        try:
+            api.call("DELETE", f"/api/workspaces/{workspace_id}")
+            return
+        except urllib.error.HTTPError as error:
+            if error.code != 409:
+                raise
+            time.sleep(2)
+
+
+def _run(api: Api, prompts: list[dict[str, Any]], options: argparse.Namespace) -> int:
 
     report = []
     passed = 0

@@ -80,14 +80,25 @@ export function ReconcilePage() {
     return () => controller.abort();
   }, [period?.chain_id]);
 
-  // Chuỗi đang chạy nền: hỏi lại mỗi giây tới khi xong.
+  // Chuỗi đang chạy nền: hỏi lại tới khi xong, mỗi lần cách 1 giây SAU khi lần trước trả lời
+  // (không dùng setInterval: backend đang bận đối soát trả lời chậm hơn 1 giây thì các lần hỏi
+  // chồng lên nhau, đã thấy 6 yêu cầu cùng lúc). Lỗi mạng thì thử lại; rời trang thì hủy.
+  const [pollRetry, setPollRetry] = useState(0);
   useEffect(() => {
     if (!chain || chain.status !== "RUNNING") return;
-    const timer = window.setInterval(() => {
-      getChain(chain.id).then(setChain).catch(() => undefined);
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      getChain(chain.id, controller.signal)
+        .then(setChain)
+        .catch(() => {
+          if (!controller.signal.aborted) setPollRetry((count) => count + 1);
+        });
     }, 1000);
-    return () => window.clearInterval(timer);
-  }, [chain]);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [chain, pollRetry]);
 
   const run = useMemo(
     () => (pair ? runs.find((item) => item.left?.id === pair.left && item.right?.id === pair.right) ?? null : null),

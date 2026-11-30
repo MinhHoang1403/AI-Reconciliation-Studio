@@ -99,14 +99,17 @@ def workspace_of(session: Session, item: Any) -> uuid.UUID | None:
     if isinstance(item, Dataset | ReconChain | ChatThread):
         return item.workspace_id
     if isinstance(item, DatasetTable):
-        return item.dataset.workspace_id
+        # Bộ dữ liệu có thể vừa bị xóa bởi yêu cầu khác: coi như không thuộc phiên nào (404).
+        return item.dataset.workspace_id if item.dataset is not None else None
     if isinstance(item, ChatMessage):
         return item.thread.workspace_id
     if isinstance(item, MatchResult):
         item = session.get(ReconRun, item.run_id)
     if isinstance(item, ReconRun):
         table = session.get(DatasetTable, item.left_table_id)
-        return table.dataset.workspace_id if table is not None else None
+        if table is None or table.dataset is None:
+            return None
+        return table.dataset.workspace_id
     raise TypeError(f"Không biết phiên của {type(item).__name__}")
 
 

@@ -242,3 +242,17 @@ def test_assistant_only_sees_its_own_workspace(monkeypatch: pytest.MonkeyPatch) 
     assert mine["tables"][0]["id"] in context and "don-hang-cua-hang" not in context
     listed = next(entry for entry in seen[1] if entry["role"] == "tool")["results"][0]["response"]
     assert [item["file"] for item in listed["datasets"]] == ["giao-dich-cong-thanh-toan.csv"]
+
+
+def test_table_whose_dataset_was_just_deleted_is_not_a_server_error() -> None:
+    """Xóa phiên/bộ dữ liệu giữa lúc trang đang hỏi trạng thái chuỗi: bảng còn trong lần đọc
+    nhưng bộ dữ liệu đã mất. Từng làm GET /api/recon/chains/{id} lỗi 500; nay nhãn ghi "đã
+    xóa" và bảng coi như không thuộc phiên nào (API trả 404)."""
+    from studio import audit, workspaces
+    from studio.models import DatasetTable
+
+    orphan = DatasetTable(sheet_name=None)
+    assert orphan.dataset is None
+    assert audit.table_label(orphan) == "(bảng đã xóa)"
+    with database.SessionFactory() as session:
+        assert workspaces.workspace_of(session, orphan) is None

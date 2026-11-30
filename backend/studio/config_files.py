@@ -130,11 +130,28 @@ class MappingRules(_Strict):
         return self
 
 
+def _check_weights(weights: dict[str, float], names: tuple[str, ...]) -> dict[str, float]:
+    """Trọng số phải đủ đúng các thành phần, không âm và cộng lại bằng 1 (thiếu một thành phần
+    thì code tính điểm sẽ hỏng giữa lúc đối soát, nên chặn ngay khi đọc tệp)."""
+    if set(weights) != set(names):
+        raise ValueError(f"cần đủ các trọng số {', '.join(names)}")
+    if any(value < 0 for value in weights.values()):
+        raise ValueError("trọng số không được âm")
+    if abs(sum(weights.values()) - 1) > 1e-9:
+        raise ValueError("các trọng số phải cộng lại bằng 1")
+    return weights
+
+
 class KeySelection(_Strict):
     weights: dict[Literal["match_rate", "fill", "unique"], float]
     min_match_rate: float = Field(ge=0, le=1)
     extract_codes_below_rate: float = Field(ge=0, le=1)
     group_when_unique_below: float = Field(ge=0, le=1)
+
+    @field_validator("weights")
+    @classmethod
+    def _weights(cls, value: dict[str, float]) -> dict[str, float]:
+        return _check_weights(value, ("match_rate", "fill", "unique"))
 
 
 class ScoreMatch(_Strict):
@@ -142,6 +159,11 @@ class ScoreMatch(_Strict):
     min_score: float = Field(ge=0, le=1)
     date_window_days: int = Field(ge=0, le=60)
     amount_tolerance: int = Field(ge=0)  # đồng; VND không có số lẻ
+
+    @field_validator("weights")
+    @classmethod
+    def _weights(cls, value: dict[str, float]) -> dict[str, float]:
+        return _check_weights(value, ("date", "key", "name"))
 
 
 class GroupMatch(_Strict):
@@ -262,7 +284,14 @@ def mapping_rules() -> MappingRules:
 
 @lru_cache
 def reconciliation_rules() -> ReconciliationRules:
-    return _load("rules/reconciliation.json", ReconciliationRules)
+    loaded = _load("rules/reconciliation.json", ReconciliationRules)
+    unknown = sorted(set(loaded.scope.fields) - {field.key for field in fields().fields})
+    if unknown:
+        raise ConfigError(
+            "rules/reconciliation.json: scope.fields dùng cột chuẩn không có trong fields.json: "
+            + ", ".join(unknown)
+        )
+    return loaded
 
 
 _COMMENT = re.compile(r"\A\s*<!--.*?-->\s*\n", re.DOTALL)
@@ -322,3 +351,13 @@ def check_all() -> None:
     report_kind_meanings()
     for name in ("mapping", "cleaning-suggestion", "recon-explain", "report-comment", "assistant"):
         prompt(name)
+    # Khuôn JSON trả lời của Gemini: chỉ dùng khi gọi AI, nên kiểm trước để lỗi gõ không nằm
+    # im tới lúc người dùng bấm nút.
+    response_schema(
+        "mapping-response",
+        table_kinds=[kind.key for kind in table_kinds().kinds],
+        field_keys_or_none=[*(field.key for field in fields().fields), "NONE"],
+    )
+    for name in ("cleaning-suggestion-response", "recon-explain-response",
+                 "report-comment-response"):
+        response_schema(name)

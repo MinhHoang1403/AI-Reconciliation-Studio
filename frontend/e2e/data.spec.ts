@@ -2,11 +2,13 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { expect, test, type APIRequestContext } from "@playwright/test";
+import { type APIRequestContext } from "@playwright/test";
+
+import { expect, test } from "./fresh-workspace";
 
 // Kiểm luồng Dữ liệu trên dịch vụ thật: tải tệp mẫu, xem bảng, đổi sheet, hồ sơ cột, xóa.
-// E2E chạy trên container chính, nơi có thể có dữ liệu của người dùng, nên mỗi bài chỉ xóa
-// đúng bộ dữ liệu do chính nó tạo ra; nếu tệp mẫu đã có sẵn từ trước thì bỏ qua bài đó.
+// Mỗi bài chạy trong một phiên làm việc trống riêng (fresh-workspace.ts), xóa khi xong, nên
+// không đụng dữ liệu của người dùng và không phải bỏ qua khi tệp mẫu đã có ở phiên khác.
 
 const FIXTURES = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../tests/fixtures/sales");
 

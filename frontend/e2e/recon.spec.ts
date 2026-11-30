@@ -2,13 +2,14 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { expect, test, type APIRequestContext } from "@playwright/test";
+import { type APIRequestContext } from "@playwright/test";
+
+import { expect, test } from "./fresh-workspace";
 
 import { horizontalOverflow } from "./layout";
 
 // Kiểm luồng Đối soát trên dịch vụ thật: hai tệp mẫu → chạy đối soát → ngoại lệ → ghi chú →
-// nhật ký kiểm toán. Như data.spec.ts, chỉ xóa đúng bộ dữ liệu do bài này tạo; tệp mẫu đã có
-// sẵn từ trước thì bỏ qua để không đụng dữ liệu của người dùng.
+// nhật ký kiểm toán. Chạy trong phiên làm việc trống riêng (fresh-workspace.ts), xóa khi xong.
 
 const FIXTURES = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../tests/fixtures/sales");
 const POS_FILE = "don-hang-cua-hang.csv";
@@ -44,14 +45,15 @@ test("đối soát đơn cửa hàng với cổng thanh toán, ghi chú ngoại 
     }).toPass({ timeout: 90_000 });
 
     await page.goto("/doi-soat");
-    await page.getByLabel("Bên A").selectOption(ids[POS_FILE] ?? "");
-    await page.getByLabel("Bên B").selectOption(ids[GATEWAY_FILE] ?? "");
+    await page.getByLabel("Bảng ghi nhận (đơn hàng, giao dịch)").selectOption(ids[POS_FILE] ?? "");
+    await page.getByLabel("Bảng đối chiếu (tiền về)").selectOption(ids[GATEWAY_FILE] ?? "");
     await page.getByRole("button", { name: /Chạy đối soát|Chạy lại/ }).click();
 
     await expect(page.getByRole("heading", { name: "Cần bạn xem 4 ca" })).toBeVisible();
     await expect(page.getByRole("img", { name: "Kiểm chứng đạt" })).toBeVisible();
     const mismatch = page.locator(".recon-group").filter({ hasText: "Lệch tiền" });
-    await expect(mismatch).toContainText("B thiếu 20.000đ");
+    // Lý do gọi đúng tên bảng thay cho "bên B" (bảng cổng thanh toán thiếu 20.000đ).
+    await expect(mismatch).toContainText("giao-dich-cong-thanh-toan thiếu 20.000đ");
 
     await mismatch.getByRole("button", { name: "Ghi chú" }).click();
     await mismatch.getByLabel("Ghi chú").fill("Khách được giảm giá tại quầy");

@@ -408,7 +408,13 @@ class SalesFixtureBuilder:
         transfers = list(self._pos_transfer)
         groups: dict[str, list[int]] = {}
         if self.special_cases:
-            missing = transfers.pop(5)  # đơn chuyển khoản không thấy tiền về
+            # Đơn chuyển khoản không thấy tiền về: phải sớm trong kỳ, vì đơn sát cuối kỳ chưa có
+            # tiền là "chờ tiền về" (T+3 ngày làm việc), không phải thiếu. Bộ thử 3 từng lấy
+            # đúng đơn ngày 15/01 (sao kê tới 18/01) nên đáp án ghi sai "chỉ có ở A".
+            early = self.period_start + dt.timedelta(days=8)
+            missing = transfers.pop(
+                next(index for index in range(5, len(transfers)) if transfers[index][1] <= early)
+            )
             self.links.append(
                 Link(
                     f"POS-BANK-{missing[3]}",
