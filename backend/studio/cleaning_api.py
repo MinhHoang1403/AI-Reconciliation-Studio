@@ -10,7 +10,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from studio import audit, workspaces
-from studio.cleaning import latest_version, parse_user_value, source_cell
+from studio.cleaning import latest_version, parse_user_value, request_rebuild, source_cell
 from studio.cleaning_ai import refresh_clean_data
 from studio.database import get_session
 from studio.datasets_api import fail
@@ -47,8 +47,7 @@ def _table_or_404(session: Session, table_id: uuid.UUID) -> DatasetTable:
 
 
 def _rebuild(session: Session, table: DatasetTable, background: BackgroundTasks) -> dict[str, Any]:
-    table.clean_status = "BUILDING"
-    session.commit()
+    request_rebuild(session, table)
     background.add_task(refresh_clean_data, table.id)
     return cleaning_view(session, table)
 

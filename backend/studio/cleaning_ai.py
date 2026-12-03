@@ -10,7 +10,7 @@ import uuid
 from typing import Any
 
 from pydantic import BaseModel, ValidationError
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 
 from studio import config_files, database
 from studio.cleaning import build_clean_version, latest_version, parse_user_value
@@ -77,17 +77,30 @@ def suggest_cell_fixes(table_id: uuid.UUID) -> None:
         examples = _context_examples(
             version.parquet_path, {issue["field_key"] for issue in open_cells}
         )
-        # Báo cho giao diện biết AI đang đề xuất, để nó tự tải lại khi có gợi ý.
-        table.clean_status = "SUGGESTING"
+        # Báo cho giao diện biết AI đang đề xuất, để nó tự tải lại khi có gợi ý. Chỉ khi bộ sạch
+        # đang "xong": người dùng vừa thao tác (đang dựng lại) thì phiên bản này sắp cũ, không
+        # hỏi AI. Đọc và ghi trong một câu UPDATE để không đè trạng thái API vừa ghi.
+        started = session.scalar(
+            update(DatasetTable)
+            .where(DatasetTable.id == table_id, DatasetTable.clean_status == "READY")
+            .values(clean_status="SUGGESTING")
+            .returning(DatasetTable.id)
+        )
         session.commit()
+        if started is None:
+            return
     try:
         _ask_ai_and_save(table_id, open_cells, examples)
     finally:
+        # Một câu UPDATE có điều kiện: nếu người dùng vừa yêu cầu dựng lại (BUILDING) trong lúc
+        # chờ Gemini thì giữ nguyên, không đè thành READY (giao diện sẽ thôi chờ bản dựng mới).
         with database.SessionFactory() as session:
-            table = session.get(DatasetTable, table_id)
-            if table is not None and table.clean_status == "SUGGESTING":
-                table.clean_status = "READY"
-                session.commit()
+            session.execute(
+                update(DatasetTable)
+                .where(DatasetTable.id == table_id, DatasetTable.clean_status == "SUGGESTING")
+                .values(clean_status="READY")
+            )
+            session.commit()
 
 
 def _ask_ai_and_save(

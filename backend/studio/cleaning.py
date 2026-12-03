@@ -19,12 +19,18 @@ from typing import Any
 
 import polars as pl
 from sqlalchemy import func, select
+from sqlalchemy.orm import Session
 
 from studio import database, sales_fields, storage
 from studio.models import CellCorrection, CleanVersion, DatasetTable, RowDecision
 from studio.reading import ROW_REF
 from studio.sales_fields import FIELDS_BY_KEY
-from studio.table_locks import table_lock
+from studio.table_locks import (
+    count_rebuild_request,
+    rebuild_requests,
+    status_guard,
+    table_lock,
+)
 from studio.value_parsers import (
     DateOrder,
     NumberStyle,
@@ -386,6 +392,20 @@ def _display(value: Any) -> str | None:
     return value.isoformat() if hasattr(value, "isoformat") else str(value)
 
 
+def request_rebuild(session: Session, table: DatasetTable) -> None:
+    """Lưu thao tác của người dùng, báo bảng "đang dựng lại" và ghi nhận yêu cầu dựng lại.
+
+    Gọi ngay trước khi đưa refresh_clean_data vào chạy nền. Lần dựng đang chạy (nếu có) thấy
+    có yêu cầu mới thì khi xong vẫn để "đang dựng lại", vì phiên bản nó dựng chưa có thao tác
+    này; giao diện chờ tới khi lần dựng sau báo xong.
+    """
+    with status_guard():
+        table.clean_status = "BUILDING"
+        session.commit()
+        # Đếm sau khi commit: lần dựng đọc dữ liệu trước lúc này thì chắc chắn thấy số đổi.
+        count_rebuild_request(table.id)
+
+
 def build_clean_version(table_id: uuid.UUID) -> None:
     """Dựng phiên bản sạch mới cho bảng (chạy nền); lỗi được ghi lại, không làm hỏng dữ liệu.
 
@@ -397,6 +417,9 @@ def build_clean_version(table_id: uuid.UUID) -> None:
 
 
 def _build_clean_version(table_id: uuid.UUID) -> None:
+    # Số yêu cầu dựng lại lúc bắt đầu đọc dữ liệu; khác đi lúc xong nghĩa là có thao tác mới
+    # của người dùng mà phiên bản này chưa có.
+    requested = rebuild_requests(table_id)
     with database.SessionFactory() as session:
         table = session.get(DatasetTable, table_id)
         if table is None or table.status != "READY" or table.parquet_path is None:
@@ -441,9 +464,11 @@ def _build_clean_version(table_id: uuid.UUID) -> None:
         logger.exception("Lỗi khi dựng bộ dữ liệu sạch cho bảng %s", table_id)
         with database.SessionFactory() as session:
             failed = session.get(DatasetTable, table_id)
-            if failed is not None:
-                failed.clean_status = "FAILED"
-                session.commit()
+            with status_guard():
+                # Có yêu cầu mới thì lần dựng sau sẽ thử lại; chưa báo lỗi.
+                if failed is not None and rebuild_requests(table_id) == requested:
+                    failed.clean_status = "FAILED"
+                    session.commit()
         return
 
     with database.SessionFactory() as session:
@@ -471,8 +496,9 @@ def _build_clean_version(table_id: uuid.UUID) -> None:
                 issues=result.issues,
             )
         )
-        table.clean_status = "READY"
-        session.commit()
+        with status_guard():
+            table.clean_status = "READY" if rebuild_requests(table_id) == requested else "BUILDING"
+            session.commit()
 
 
 def source_cell(table: DatasetTable, row_ref: int, field_key: str) -> tuple[str, str | None] | None:

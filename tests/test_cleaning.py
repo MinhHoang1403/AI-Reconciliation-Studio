@@ -10,6 +10,7 @@ import pytest
 from conftest import FIXTURES
 from fastapi.testclient import TestClient
 
+from studio import cleaning as cleaning_module
 from studio import cleaning_ai, database, ingestion, main, reading, storage
 from studio.cleaning import (
     BuildInput,
@@ -18,6 +19,7 @@ from studio.cleaning import (
     build,
     build_clean_version,
     parse_user_value,
+    request_rebuild,
 )
 from studio.gemini_client import AiReply
 from studio.value_parsers import (
@@ -475,3 +477,59 @@ def test_failed_read_does_not_recreate_a_deleted_dataset() -> None:
         ingestion._fail(session, missing, [table_id], "lỗi")
         assert session.get(Dataset, missing) is None
     assert not path.exists()  # tệp Parquet đã lỡ ghi được dọn
+
+
+def _user_asks_for_rebuild(table_id: uuid.UUID) -> None:
+    """Giả lập người dùng thao tác (ví dụ bấm "Bỏ các bản lặp") đúng lúc tác vụ nền đang chạy."""
+    from studio.models import DatasetTable
+
+    with database.SessionFactory() as session:
+        table = session.get(DatasetTable, table_id)
+        assert table is not None
+        request_rebuild(session, table)
+
+
+def test_rebuild_requested_during_a_build_keeps_the_table_building(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Lỗi cũ: lần dựng đang chạy xong thì báo READY dù người dùng vừa thao tác thêm, giao diện
+    # thôi chờ và đứng ở số liệu cũ trong khi phiên bản có thao tác mới chưa được dựng.
+    table = upload("giao-dich-cong-thanh-toan.csv")["tables"][0]
+    table_id = uuid.UUID(table["id"])
+    real_build = cleaning_module.build
+
+    def build_while_user_acts(data: BuildInput) -> Any:
+        result = real_build(data)
+        _user_asks_for_rebuild(table_id)
+        return result
+
+    monkeypatch.setattr(cleaning_module, "build", build_while_user_acts)
+    build_clean_version(table_id)
+    assert cleaning(table["id"])["status"] == "BUILDING"
+
+    monkeypatch.setattr(cleaning_module, "build", real_build)
+    build_clean_version(table_id)  # lần dựng đã xếp hàng cho thao tác mới
+    assert cleaning(table["id"])["status"] == "READY"
+
+
+def test_ai_suggestion_never_overwrites_a_pending_rebuild(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Lỗi cũ (E2E 03/12/2026): bấm "Bỏ các bản lặp" đúng lúc Gemini đang gợi ý sửa ô; bước AI
+    # xong ghi READY đè lên BUILDING của thao tác, giao diện thôi chờ, nhóm dòng trùng đứng yên.
+    table = upload("don-hang-cua-hang.csv")["tables"][0]
+    table_id = uuid.UUID(table["id"])
+    calls: list[int] = []
+
+    def ai_while_user_acts(**kwargs: Any) -> AiReply:
+        calls.append(1)
+        _user_asks_for_rebuild(table_id)
+        return AiReply(data={"suggestions": []}, input_tokens=1, output_tokens=1)
+
+    monkeypatch.setattr(cleaning_ai, "generate_json", ai_while_user_acts)
+    cleaning_ai.suggest_cell_fixes(table_id)
+    assert calls == [1]
+    assert cleaning(table["id"])["status"] == "BUILDING"
+
+    # Còn yêu cầu dựng lại chờ chạy: không hỏi AI cho phiên bản sắp cũ, không đổi trạng thái.
+    cleaning_ai.suggest_cell_fixes(table_id)
+    assert calls == [1]
+    assert cleaning(table["id"])["status"] == "BUILDING"

@@ -8,6 +8,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from studio import audit, mapping_service, workspaces
+from studio.cleaning import request_rebuild
 from studio.cleaning_ai import refresh_clean_data
 from studio.database import get_session
 from studio.datasets_api import fail
@@ -157,8 +158,7 @@ def choose_field(
     )
     mapping_service.remember(session, table)
     # Ánh xạ đổi thì bộ dữ liệu sạch phải dựng lại theo ánh xạ mới.
-    table.clean_status = "BUILDING"
-    session.commit()
+    request_rebuild(session, table)
     background.add_task(refresh_clean_data, table.id)
     return view(table)
 
