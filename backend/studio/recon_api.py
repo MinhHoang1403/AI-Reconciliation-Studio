@@ -4,6 +4,7 @@ import re
 import uuid
 from datetime import UTC, datetime
 from decimal import Decimal
+from functools import lru_cache
 from typing import Annotated, Any, Literal
 
 import polars as pl
@@ -81,8 +82,13 @@ _SIDE_ROWS = re.compile(r"\b(dòng|Dòng) ([AB])\b")
 _OLD_MISMATCH = re.compile(r"Lệch tiền: A (\S+), B (\S+) \(B (thừa|thiếu)")
 
 
+@lru_cache(maxsize=1 << 16)
 def name_sides(text: str, left: str, right: str) -> str:
-    """Đổi "bên A", "ở B", "dòng A"… thành tên bảng bên trái / bên phải của cặp."""
+    """Đổi "bên A", "ở B", "dòng A"… thành tên bảng bên trái / bên phải của cặp.
+
+    Ghi nhớ kết quả: hàm thuần, và cùng một câu lý do lặp lại ở hàng nghìn kết quả của một kỳ
+    (tệp xuất ở 100.000 đơn gọi hàm này khoảng 380.000 lần).
+    """
 
     def name(side: str) -> str:
         return left if side == "A" else right
