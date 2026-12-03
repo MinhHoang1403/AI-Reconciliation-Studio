@@ -8,6 +8,8 @@ này trên app thật có một bài kiểm ở đây; bài cuối đo cả chu�
 """
 
 import csv
+import io
+import zipfile
 from collections import defaultdict
 from datetime import date
 from decimal import Decimal
@@ -15,12 +17,14 @@ from pathlib import Path
 from typing import Any
 
 import polars as pl
+import pytest
 from conftest import ROOT
 from fastapi.testclient import TestClient
 
 from studio import main
+from studio.config import settings
 from studio.matching_rounds import key_match
-from studio.reading import RawSheet, build_table
+from studio.reading import RawSheet, ReadError, build_table, read_xlsx
 from studio.reconciliation import ReconConfig, Row, extract_keys, key_form, learn_code_pattern
 from studio.value_parsers import is_cancelled_status, is_summary_label
 
@@ -98,6 +102,15 @@ def test_summary_labels_match_whole_cells_only() -> None:
         assert not is_summary_label(text), text
 
 
+def test_summary_labels_keep_vietnamese_tone_marks() -> None:
+    """Bỏ dấu thì họ "Tống", tên "Công" trùng "tổng", "cộng" và cả dòng giao dịch bị bỏ nhầm.
+    Tệp không dấu vẫn nhận được qua nhãn nhiều từ."""
+    for name in ("Tống", "Công", "CÔNG", "Tong", "cong"):
+        assert not is_summary_label(name), name
+    for label in ("TONG CONG", "So du cuoi ky", "Tổng", "Cộng"):
+        assert is_summary_label(label), label
+
+
 def test_two_level_header_is_merged_into_column_names() -> None:
     """Ô "Phát sinh" gộp trên hai ô "Nợ", "Có": tên cột ghép, dữ liệu bắt đầu sau tầng hai,
     số dòng gốc vẫn đúng."""
@@ -125,6 +138,40 @@ def test_full_data_row_below_header_is_not_a_second_header() -> None:
     table = build_table(RawSheet(name=None, frame=frame), 0)
     assert table.column_names == ["Mã đơn", "Khách hàng", "Kênh"]
     assert table.frame.height == 1
+
+
+def test_sparse_first_data_row_under_an_unnamed_column_is_kept() -> None:
+    """Dòng dữ liệu đầu chỉ điền vài ô chữ, có ô nằm dưới cột không tên: vẫn là dữ liệu (cột
+    dưới nó là chữ, không phải số), không bị nuốt thành tầng tiêu đề thứ hai."""
+    frame = pl.DataFrame(
+        [
+            ["Mã đơn", "Khách hàng", None, "Ghi chú"],
+            [None, "Nguyễn An", "giao gấp", None],
+            ["HD1", "Lê Bình", "gọi trước", "x"],
+        ],
+        schema=list("abcd"),
+        orient="row",
+    )
+    table = build_table(RawSheet(name=None, frame=frame), 0)
+    assert table.column_names == ["Mã đơn", "Khách hàng", "Cột 3", "Ghi chú"]
+    assert table.frame["__row_ref"].to_list() == [2, 3]
+
+
+def test_excel_that_unpacks_far_beyond_the_upload_limit_is_refused() -> None:
+    """Tệp nén "bom": vài trăm KB mà giải nén ra hơn 500 MB bị từ chối trước khi đọc."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("[Content_Types].xml", "<Types/>")
+        with archive.open("xl/worksheets/sheet1.xml", "w", force_zip64=True) as sheet:
+            block = b"0" * (1024 * 1024)
+            for _ in range(10 * settings.max_upload_bytes // len(block) + 1):
+                sheet.write(block)
+    content = buffer.getvalue()
+    assert len(content) < settings.max_upload_bytes
+    with pytest.raises(ReadError, match="quá lớn khi giải nén"):
+        read_xlsx(content)
+    # Tệp Excel thật của bộ dữ liệu vẫn đọc được.
+    assert read_xlsx((REALISTIC / "sao-ke.xlsx").read_bytes())
 
 
 def _row(ref: int, key: str, amount: int) -> Row:

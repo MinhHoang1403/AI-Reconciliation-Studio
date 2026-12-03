@@ -234,8 +234,12 @@ CANCELLED_WORDS = _WORDS.cancelled_status_words
 # Từ cho biết việc hủy/hoàn chỉ một phần: đơn vẫn có hiệu lực, vẫn phải có tiền về (như Shopify
 # phân biệt "refunded" với "partially_refunded" ở trạng thái thanh toán của đơn).
 PARTIAL_WORDS = _WORDS.partial_status_words
-# Nhãn của dòng tổng, dòng số dư trong tệp xuất (so cả ô, sau khi bỏ dấu).
-SUMMARY_LABELS = frozenset(_WORDS.summary_row_labels)
+# Nhãn của dòng tổng, dòng số dư trong tệp xuất (so cả ô, chữ thường, GIỮ NGUYÊN dấu): bỏ dấu
+# thì "Tống" (họ), "Công" (tên) trùng "tổng", "cộng" và cả dòng giao dịch bị bỏ nhầm. Tệp xuất
+# không dấu chỉ được nhận qua nhãn nhiều từ ("TONG CONG", "SO DU DAU KY") trong tệp cấu hình.
+SUMMARY_LABELS = frozenset(
+    unicodedata.normalize("NFC", label) for label in _WORDS.summary_row_labels
+)
 
 
 def is_cancelled_status(status: str) -> bool:
@@ -252,7 +256,8 @@ def is_summary_label(cell: str | None) -> bool:
     So cả ô chứ không tìm trong ô, để nội dung như "Thanh toán tổng đơn" không bị nhầm."""
     if cell is None:
         return False
-    return name_match_key(cell.strip().rstrip(":")) in SUMMARY_LABELS
+    text = unicodedata.normalize("NFC", cell).strip().rstrip(":").lower()
+    return " ".join(text.split()) in SUMMARY_LABELS
 
 
 def money_vi(value: Decimal | None, unit: str = "") -> str:
