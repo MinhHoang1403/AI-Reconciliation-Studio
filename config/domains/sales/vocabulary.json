@@ -33,7 +33,6 @@
     "huy", "da huy", "cancel", "cancelled", "canceled", "hoan tien", "hoan hang", "refund",
     "refunded", "return", "returned", "tra hang"
   ],
-  "partial_status_words": ["mot phan", "partial", "partially"],
   "summary_row_labels": [
     "tổng", "tổng cộng", "tổng số", "cộng", "cộng phát sinh", "tổng phát sinh", "số dư đầu kỳ",
     "số dư cuối kỳ", "dư đầu kỳ", "dư cuối kỳ", "tong cong", "tong so", "cong phat sinh",

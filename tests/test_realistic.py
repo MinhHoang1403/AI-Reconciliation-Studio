@@ -3,7 +3,7 @@ tools/make_realistic_fixtures.py).
 
 Bộ này mô phỏng tệp xuất thật: bảng đơn gộp hai kênh (website W2612-0001, sàn 2612DD…), mã gõ
 tay trong nội dung chuyển khoản (viết thường, mất gạch nối), tiêu đề hai tầng "Phát sinh Nợ/Có",
-dòng "Tổng cộng", "Số dư đầu kỳ", hoàn tiền một phần qua ví và sàn. Mỗi lỗi tìm được khi chạy bộ
+dòng "Tổng cộng", "Số dư đầu kỳ", hoàn tiền qua ví, sàn và sao kê (để người dùng tự quyết). Mỗi lỗi tìm được khi chạy bộ
 này trên app thật có một bài kiểm ở đây; bài cuối đo cả chuỗi so với đáp án. Không gọi AI.
 """
 
@@ -24,20 +24,16 @@ from fastapi.testclient import TestClient
 from studio import main
 from studio.config import settings
 from studio.matching_rounds import key_match
-from studio.reading import ROW_REF, RawSheet, ReadError, build_table, read_xlsx
-from studio.recon_verification import verify
+from studio.reading import RawSheet, ReadError, build_table, read_xlsx
 from studio.reconciliation import (
     ReconConfig,
     Row,
-    Side,
     description_name,
     extract_keys,
     key_form,
     learn_code_pattern,
-    reconcile,
-    summarize,
 )
-from studio.value_parsers import is_cancelled_status, is_summary_label
+from studio.value_parsers import is_summary_label
 
 client = TestClient(main.app)
 REALISTIC = ROOT / "tests" / "fixtures" / "thuc-te"
@@ -97,13 +93,6 @@ def test_code_pattern_covers_an_orders_table_with_two_channels() -> None:
 def test_single_shape_pattern_is_unchanged() -> None:
     pattern = learn_code_pattern([f"HD{n:06d}" for n in range(1, 50)])
     assert pattern == r"(?<![A-Z0-9])HD\d{6}(?![A-Z0-9])"
-
-
-def test_partial_refund_status_is_not_a_cancelled_order() -> None:
-    assert is_cancelled_status("Đã hủy")
-    assert is_cancelled_status("Hoàn tiền")
-    assert not is_cancelled_status("Hoàn tiền một phần")
-    assert not is_cancelled_status("Partially refunded")
 
 
 def test_given_name_that_looks_like_a_noise_word_is_kept() -> None:
@@ -204,23 +193,6 @@ def _row(ref: int, key: str, amount: int) -> Row:
     )
 
 
-def test_refund_row_is_grouped_with_its_order_and_waits_for_review() -> None:
-    """Owner chọn "ghép kèm, chờ xác nhận": dòng hoàn tiền âm cùng mã không còn là "Trùng"."""
-    config = ReconConfig(key_left="order_id", key_right="order_id", amount_left="amount",
-                         amount_right="amount")
-    outcome = key_match.run(
-        [_row(10, "W2612-0007", 500_000)],
-        [_row(3, "w26120007", 500_000), _row(9, "W2612-0007", -150_000)],
-        config,
-    )
-    assert len(outcome.results) == 1
-    result = outcome.results[0]
-    assert (result.left_refs, result.right_refs) == ([10], [3, 9])
-    assert result.kind == "AMOUNT_MISMATCH" and result.needs_review
-    assert result.reasons[0]["code"] == "REFUND"
-    assert "150.000" in result.reasons[0]["text"] and "350.000" in result.reasons[0]["text"]
-
-
 def test_same_sign_extra_row_is_still_a_duplicate() -> None:
     config = ReconConfig(key_left="order_id", key_right="order_id", amount_left="amount",
                          amount_right="amount")
@@ -228,110 +200,6 @@ def test_same_sign_extra_row_is_still_a_duplicate() -> None:
         [_row(10, "HD1", 500_000)], [_row(3, "HD1", 500_000), _row(4, "HD1", 500_000)], config
     )
     assert sorted(result.kind for result in outcome.results) == ["DUPLICATE", "MATCHED"]
-
-
-def test_underpayment_and_top_up_with_the_same_code_are_grouped() -> None:
-    """Khách chuyển thiếu rồi "CK BO SUNG" cùng mã: hai lần chuyển cộng lại bằng đúng tiền đơn
-    thì ghép nhóm, không còn "lệch tiền" cộng một dòng "Trùng"."""
-    config = ReconConfig(key_left="order_id", key_right="order_id", amount_left="amount",
-                         amount_right="amount")
-    outcome = key_match.run(
-        [_row(5, "W2612-0001", 487_000)],
-        [_row(20, "W2612-0001", 467_000), _row(27, "W2612-0001 ", 20_000)],
-        config,
-    )
-    assert [(r.kind, r.left_refs, r.right_refs) for r in outcome.results] == [
-        ("ONE_TO_MANY", [5], [20, 27])
-    ]
-    assert not outcome.results[0].needs_review
-    # Cộng lại vẫn không đủ thì giữ như cũ: lệch tiền và dòng trùng mã để người dùng xem.
-    outcome = key_match.run(
-        [_row(5, "W2612-0001", 487_000)],
-        [_row(20, "W2612-0001", 467_000), _row(27, "W2612-0001", 10_000)],
-        config,
-    )
-    assert sorted(r.kind for r in outcome.results) == ["AMOUNT_MISMATCH", "DUPLICATE"]
-
-
-def _bank_refund_case(signed: bool) -> tuple[pl.DataFrame, pl.DataFrame, ReconConfig]:
-    """Hai đơn (một đã hủy) trả bằng chuyển khoản; sao kê có tiền vào của cả hai, một dòng Nợ
-    hoàn tiền cho đơn đã hủy, một dòng Nợ chi lương và một dòng Nợ ghi mã không có đơn."""
-    money = pl.Decimal(20, 2)
-    orders = pl.DataFrame(
-        {
-            ROW_REF: [2, 3],
-            "order_id": ["W2612-0242", "W2612-0243"],
-            "amount": [Decimal(877_000), Decimal(500_000)],
-            "is_cancelled": [True, False],
-        },
-        schema={ROW_REF: pl.Int64, "order_id": pl.String, "amount": money,
-                "is_cancelled": pl.Boolean},
-    )
-    bank = pl.DataFrame(
-        {
-            ROW_REF: [8, 9, 10, 11, 12],
-            "description": ["w26120242 chuyen khoan", "W2612-0243 CK", "HOAN TIEN DON W2612-0242",
-                            "TRA LUONG THANG 11", "HOAN TIEN DON W2612-0999"],
-            "credit": [Decimal(877_000), Decimal(500_000), None, None, None],
-            "debit": [None, None, Decimal(877_000), Decimal(48_500_000), Decimal(120_000)],
-        },
-        schema={ROW_REF: pl.Int64, "description": pl.String, "credit": money, "debit": money},
-    )
-    config = ReconConfig(
-        key_left="order_id", key_right=None, amount_left="amount", amount_right="credit",
-        extract={"source": "description", "kind": "code", "pattern": r"W\d{4}[^A-Z0-9]?\d{4}"},
-        outflow_right="debit", signed_outflow=signed,
-    )
-    return orders, bank, config
-
-
-def _run_and_verify(signed: bool) -> tuple[list[Any], dict[str, Any]]:
-    orders, bank, config = _bank_refund_case(signed)
-    results = reconcile(Side(orders), Side(bank), config)
-    stored = [
-        {"kind": r.kind, "left_refs": r.left_refs, "right_refs": r.right_refs,
-         "amount_left": r.amount_left, "amount_right": r.amount_right}
-        for r in results
-    ]
-    report = verify(orders, bank, stored, config.to_json(), summarize(results))
-    return results, report
-
-
-def test_bank_refund_of_a_cancelled_order_is_grouped_with_it() -> None:
-    """Owner chọn ghép dòng Nợ hoàn tiền (03/12/2026): dòng tiền ra ghi mã của một đơn đã ghép
-    vào cùng kết quả với đơn đó, chờ xác nhận; tiền ra không có chủ vẫn ngoài phạm vi."""
-    results, report = _run_and_verify(signed=True)
-    assert report["passed"], report
-    by_refs = {(tuple(r.left_refs), tuple(r.right_refs)): r for r in results}
-    refund = by_refs[((2,), (8, 10))]
-    assert refund.kind == "AMOUNT_MISMATCH" and refund.needs_review
-    assert refund.amount_right == 0  # 877.000 vào, 877.000 hoàn lại
-    codes = [reason["code"] for reason in refund.reasons]
-    assert codes[0] == "REFUND" and "CANCELLED_REFUNDED" in codes
-    assert "thực nhận 0đ" in refund.reasons[0]["text"]
-    assert by_refs[((3,), (9,))].kind == "MATCHED"
-    # Chi lương và hoàn tiền cho mã không có đơn: vẫn ngoài phạm vi, tiền ghi số âm.
-    for ref, amount in ((11, -48_500_000), (12, -120_000)):
-        item = by_refs[((), (ref,))]
-        assert item.kind == "OUT_OF_SCOPE" and item.amount_right == amount
-
-
-def test_old_runs_without_the_flag_keep_debit_lines_out_of_scope() -> None:
-    """Lần chạy cũ (cấu hình không có signed_outflow) giữ cách cũ và vẫn qua kiểm chứng."""
-    results, report = _run_and_verify(signed=False)
-    assert report["passed"], report
-    out = {r.right_refs[0] for r in results if r.kind == "OUT_OF_SCOPE" and r.right_refs}
-    assert out == {10, 11, 12}
-
-
-def test_refund_code_shared_by_two_results_is_not_guessed() -> None:
-    orders, bank, config = _bank_refund_case(True)
-    orders = pl.concat([orders, orders.with_columns(pl.Series(ROW_REF, [4, 5]))])
-    bank = pl.concat([bank, bank.filter(pl.col(ROW_REF) <= 9).with_columns(
-        pl.Series(ROW_REF, [13, 14]))])
-    results = reconcile(Side(orders), Side(bank), config)
-    refund = next(r for r in results if 10 in r.right_refs)
-    assert refund.kind == "OUT_OF_SCOPE"
 
 
 # ---------------------------------------------------------------- cả chuỗi so với đáp án
@@ -354,14 +222,38 @@ def _all_results(run_id: str, headers: dict[str, str]) -> list[dict[str, Any]]:
     return list(items.values())
 
 
-def _answer_key(folder: Path) -> dict[tuple[str, str], set[tuple[int, int]]]:
+def _answer_key(
+    folder: Path,
+) -> tuple[dict[tuple[str, str], set[tuple[int, int]]], dict[tuple[str, str], set[tuple[int, int]]]]:
+    """(mọi liên kết thật, liên kết engine phải tự ghép), theo cặp tệp.
+
+    Precision đo trên mọi liên kết thật. Recall bỏ các khoản demo cố ý để người dùng tự quyết
+    (Owner chọn 03/12/2026, không đi sâu nghiệp vụ kế toán): đơn có hoàn tiền (ví, sàn, sao kê)
+    và đơn trả nhiều lần (chuyển thiếu rồi chuyển bù); dòng hoàn tiền âm trong đợt quyết toán
+    của ví, sàn cũng vậy. Chúng hiện ở "Cần xử lý".
+    """
+    links = list(csv.DictReader((folder / "dap-an.csv").open(encoding="utf-8")))
+    refunded = {(row["left_file"], row["left_row"]) for row in links
+                if row["relation"] == "REFUND"}
+    refund_lines = {(row["right_file"], row["right_row"]) for row in links
+                    if row["relation"] == "REFUND"}
+    paid_parts: dict[tuple[str, str, str], int] = defaultdict(int)
+    for row in links:
+        paid_parts[(row["left_file"], row["left_row"], row["right_file"])] += 1
     truth: dict[tuple[str, str], set[tuple[int, int]]] = defaultdict(set)
-    with (folder / "dap-an.csv").open(encoding="utf-8") as handle:
-        for row in csv.DictReader(handle):
-            truth[(row["left_file"], row["right_file"])].add(
-                (int(row["left_row"]), int(row["right_row"]))
-            )
-    return truth
+    automatic: dict[tuple[str, str], set[tuple[int, int]]] = defaultdict(set)
+    for row in links:
+        pair = (row["left_file"], row["right_file"])
+        link = (int(row["left_row"]), int(row["right_row"]))
+        truth[pair].add(link)
+        order = (row["left_file"], row["left_row"])
+        left_to_user = row["relation"] == "REFUND" or order in refund_lines or (
+            row["relation"] == "PAYMENT"
+            and (order in refunded or paid_parts[(*order, row["right_file"])] > 1)
+        )
+        if not left_to_user:
+            automatic[pair].add(link)
+    return truth, automatic
 
 
 def test_realistic_chain_matches_the_answer_key() -> None:
@@ -412,7 +304,7 @@ def test_realistic_chain_matches_the_answer_key() -> None:
         chain = client.get(f"/api/recon/chains/{reply.json()['id']}", headers=headers).json()
         assert chain["status"] == "READY", chain
 
-        truth = _answer_key(REALISTIC)
+        truth, automatic = _answer_key(REALISTIC)
         seen: set[tuple[str, str]] = set()
         for run in chain["runs"]:
             detail = client.get(f"/api/recon/runs/{run['id']}", headers=headers).json()
@@ -428,12 +320,12 @@ def test_realistic_chain_matches_the_answer_key() -> None:
                         for b in item["right"]
                     }
             real = truth.get(pair, set())
-            correct = linked & real
-            precision = len(correct) / max(len(linked), 1)
-            recall = len(correct) / max(len(real), 1)
+            expected = automatic.get(pair, set())
+            precision = len(linked & real) / max(len(linked), 1)
+            recall = len(linked & expected) / max(len(expected), 1)
             print(f"\n{pair[0]} ↔ {pair[1]}: precision {precision:.2%}, recall {recall:.2%}")
             assert precision >= 0.99, (pair, sorted(linked - real)[:10])
-            assert recall >= 0.95, (pair, sorted(real - linked)[:10])
+            assert recall >= 0.95, (pair, sorted(expected - linked)[:10])
         # Cặp đơn ↔ sao kê (khách chuyển khoản thẳng) phải được chạy.
         assert set(truth) <= seen, sorted(set(truth) - seen)
     finally:

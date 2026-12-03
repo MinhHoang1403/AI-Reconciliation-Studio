@@ -279,12 +279,7 @@ def config_view(
             f" ↔ {_field_label(config.date_right)}, "
             f"cách nhau tối đa {config.date_window_days} ngày."
         )
-    if config.outflow_right and config.signed_outflow:
-        lines.append(
-            "Dòng tiền ra (cột Nợ) của bên B để ngoài phạm vi đối soát bán hàng, trừ dòng hoàn "
-            "tiền ghi mã của một khoản đã ghép: ghép kèm khoản đó, chờ bạn xác nhận."
-        )
-    elif config.outflow_right:
+    if config.outflow_right:
         lines.append("Dòng tiền ra (cột Nợ) của bên B để ngoài phạm vi đối soát bán hàng.")
     if config.settle_days:
         lines.append(
@@ -396,19 +391,15 @@ def _details(
     day: str | None,
     amount: str,
     extra: tuple[str, ...] = DETAIL_FIELDS,
-    outflow: str | None = None,
 ) -> dict[int, dict[str, Any]]:
     """Giá trị đã chuẩn hóa của các dòng cần hiển thị (đọc đúng phiên bản sạch đã dùng).
 
-    `extra`: các cột thêm ngoài mã, ngày, số tiền; báo cáo chỉ cần mã và ngày nên truyền ().
-    `outflow`: cột tiền ra; dòng chỉ có tiền ra hiện số âm (hoàn tiền ghép kèm một đơn)."""
+    `extra`: các cột thêm ngoài mã, ngày, số tiền; báo cáo chỉ cần mã và ngày nên truyền ()."""
     if version is None or not refs:
         return {}
     frame = pl.scan_parquet(version.parquet_path).filter(pl.col(ROW_REF).is_in(sorted(refs)))
     names = frame.collect_schema().names()
-    wanted = {"key": key, "date": day, "amount": amount, "outflow": outflow} | {
-        name: name for name in extra
-    }
+    wanted = {"key": key, "date": day, "amount": amount} | {name: name for name in extra}
     columns = {label: name for label, name in wanted.items() if name and name in names}
     rows = frame.select(ROW_REF, *set(columns.values())).collect()
     details = {}
@@ -423,9 +414,6 @@ def _details(
                 if hasattr(value, "isoformat")
                 else str(value)
             )
-        spent = item.pop("outflow", None)
-        if item.get("amount") is None and spent is not None and Decimal(spent) > 0:
-            item["amount"] = str(-Decimal(spent))
         details[row[ROW_REF]] = item
     return details
 
@@ -632,7 +620,6 @@ def _result_views(
         config.key_right,
         config.date_right,
         config.amount_right,
-        outflow=config.outflow_right if config.signed_outflow else None,
     )
     carried = _carried_details(session, items, config)
     sides = side_labels(session, run)

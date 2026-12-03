@@ -371,14 +371,8 @@ def build(data: BuildInput) -> BuildOutput:
         schema["customer_name_key"] = pl.String
     cancelled_count = 0
     if "status" in parsed_values:
-        # Dòng tiền âm (hoàn tiền, điều chỉnh của ví/sàn) là một khoản tiền thật đi kèm đơn, không
-        # phải đơn bị hủy, dù trạng thái ghi "Hoàn tiền": nó vẫn nằm trong đợt quyết toán.
-        row_amounts: list[Any] = parsed_values.get("amount", [None] * len(parsed_values["status"]))
         flags = [
-            value is not None
-            and is_cancelled_status(value)
-            and not (amount is not None and amount < 0)
-            for value, amount in zip(parsed_values["status"], row_amounts, strict=True)
+            value is not None and is_cancelled_status(value) for value in parsed_values["status"]
         ]
         output["is_cancelled"] = flags
         schema["is_cancelled"] = pl.Boolean

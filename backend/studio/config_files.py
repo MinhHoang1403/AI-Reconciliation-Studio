@@ -102,7 +102,6 @@ class VocabularyFile(_Strict):
     money_units: dict[str, int]
     honorifics: tuple[str, ...]
     cancelled_status_words: tuple[str, ...]
-    partial_status_words: tuple[str, ...]
     summary_row_labels: tuple[str, ...]
     transfer_noise_words: tuple[str, ...]
     # Cụm nhiều từ bỏ đi trọn cụm: chữ trong cụm có thể là họ, tên người khi đứng riêng.

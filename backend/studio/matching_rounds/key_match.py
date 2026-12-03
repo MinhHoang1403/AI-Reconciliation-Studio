@@ -3,10 +3,8 @@
 Hai dòng có cùng mã (mã đơn, mã giao dịch, hoặc mã tách được từ nội dung chuyển khoản) được
 ghép với nhau. Một dòng bên B ghi nhiều mã, hoặc bên A dùng chung mã (mã đợt chuyển, ngày) thì
 ghép nhóm khi tổng tiền bằng nhau. Cùng một mã có nhiều dòng thì giữ cặp tốt nhất, dòng thừa
-xếp "Trùng"; khách trả thiếu rồi chuyển bù cùng mã thì các lần chuyển được ghép nhóm khi tổng
-bằng đúng số tiền đơn; dòng tiền ngược dấu cùng mã (dòng hoàn tiền, điều chỉnh âm của ví/sàn) được
-ghép kèm cặp đó và chờ người dùng xác nhận. Số tiền lệch ngoài sai số thì vẫn ghép nhưng xếp
-"Lệch tiền".
+xếp "Trùng" (hoàn tiền, chuyển bù cùng mã cũng hiện ở đây để người dùng xem). Số tiền lệch
+ngoài sai số thì vẫn ghép nhưng xếp "Lệch tiền".
 
 Đầu vào: các dòng chưa được ghép ở vòng trước (left, right) và cấu hình đối soát.
 Đầu ra: RoundOutcome (kết quả, số dòng đã dùng mỗi bên); dòng chưa dùng chuyển sang vòng sau.
@@ -30,7 +28,6 @@ from studio.reconciliation import (
     _within,
     key_form,
     money_dong,
-    refund_result,
 )
 
 
@@ -83,41 +80,6 @@ def _pair_same_key(
     return [(a, b) for a, b in paired if (a.ref, b.ref) not in blocked]
 
 
-def _opposite_sign(row: Row, paired: Row) -> bool:
-    """Dòng mang số tiền ngược dấu với dòng đã ghép cùng bên (ví dụ -150.000 so với 500.000)."""
-    if row.amount is None or paired.amount is None:
-        return False
-    return (row.amount < 0 < paired.amount) or (paired.amount < 0 < row.amount)
-
-
-def _top_up(
-    a: Row, b: Row, extras: list[tuple[Row, str]]
-) -> tuple[list[Row], list[Row]] | None:
-    """Một khoản trả nhiều lần cùng mã (khách chuyển thiếu rồi "CK BO SUNG"): cặp đang lệch tiền
-    mà cộng các dòng cùng mã, cùng dấu ở phía thiếu thì bằng đúng phía kia. Như khớp nhóm, tổng
-    phải bằng đúng, không áp sai số (Oracle Cash Management: tolerance không dùng cho nhóm)."""
-    if a.amount is None or b.amount is None or a.amount == b.amount:
-        return None
-    short = "B" if abs(b.amount) < abs(a.amount) else "A"
-    base, target = (b, a) if short == "B" else (a, b)
-    more = [row for row, side in extras if side == short and not _opposite_sign(row, base)]
-    if not more or base.amount is None or any(row.amount is None for row in more):
-        return None
-    paid = base.amount + sum((row.amount for row in more if row.amount is not None), Decimal(0))
-    if paid != target.amount:
-        return None
-    return ([a], [b, *more]) if short == "B" else ([a, *more], [b])
-
-
-def _with_refunds(
-    a: Row, b: Row, refunds: list[tuple[Row, str]], key: str, config: ReconConfig
-) -> Result:
-    """Cặp cùng mã kèm các dòng hoàn tiền của mã đó: một kết quả chung, luôn chờ xác nhận."""
-    lefts = [a] + [row for row, side in refunds if side == "A"]
-    rights = [b] + [row for row, side in refunds if side == "B"]
-    return refund_result(lefts, rights, [row for row, _ in refunds], key, config)
-
-
 def run(left: list[Row], right: list[Row], config: ReconConfig) -> RoundOutcome:
     """Khớp theo mã. Trả về kết quả và tập số dòng A, B đã dùng."""
     results: list[Result] = []
@@ -162,32 +124,14 @@ def run(left: list[Row], right: list[Row], config: ReconConfig) -> RoundOutcome:
             continue  # mọi cặp cùng mã đều đã bị gỡ: để các vòng sau (hoặc người dùng) xử lý
         paired_left = {a.ref for a, _ in paired}
         paired_right = {b.ref for _, b in paired}
+        for a, b in paired:
+            results.append(_pair_result(a, b, config, "KEY"))
+            used_left.add(a.ref)
+            used_right.add(b.ref)
         counterpart = paired[0]
         extras = [(row, "A") for row in lefts if row.ref not in paired_left] + [
             (row, "B") for row in rights if row.ref not in paired_right
         ]
-        # Dòng ngược dấu với dòng đã ghép cùng bên là hoàn tiền / điều chỉnh của mã đó.
-        refunds = [
-            (row, side) for row, side in extras
-            if _opposite_sign(row, counterpart[0] if side == "A" else counterpart[1])
-        ]
-        extras = [item for item in extras if item not in refunds]
-        topped = None if refunds else _top_up(counterpart[0], counterpart[1], extras)
-        for index, (a, b) in enumerate(paired):
-            if index == 0 and refunds:
-                results.append(_with_refunds(a, b, refunds, key, config))
-            elif index == 0 and topped:
-                results.append(_group_result(topped[0], topped[1], "KEY", config))
-            else:
-                results.append(_pair_result(a, b, config, "KEY"))
-            used_left.add(a.ref)
-            used_right.add(b.ref)
-        grouped = refunds + [
-            (row, "A") for row in (topped[0][1:] if topped else [])
-        ] + [(row, "B") for row in (topped[1][1:] if topped else [])]
-        for row, side in grouped:
-            (used_left if side == "A" else used_right).add(row.ref)
-        extras = [item for item in extras if item not in grouped]
         for extra, side in extras:
             other = counterpart[1] if side == "A" else counterpart[0]
             results.append(

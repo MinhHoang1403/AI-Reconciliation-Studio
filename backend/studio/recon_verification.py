@@ -44,13 +44,6 @@ def _decimal(value: Any) -> Decimal | None:
     return None if value is None else Decimal(str(value))
 
 
-def _signed(credit: Any, debit: Any) -> Any:
-    """Tiền có dấu của một dòng sao kê: Có, hoặc −Nợ khi dòng chỉ có tiền ra."""
-    if credit is None and debit is not None and debit > 0:
-        return -debit
-    return credit
-
-
 def _sum(values: list[Decimal | None]) -> Decimal | None:
     if not values or all(value is None for value in values):
         return None
@@ -95,12 +88,6 @@ def verify(
     if carried is not None and carried.height:
         left_amounts |= _amounts(carried, config["amount_left"])
     right_amounts = _amounts(right, config["amount_right"])
-    if config.get("signed_outflow") and config.get("outflow_right"):
-        # Dòng chỉ có tiền ra (cột Nợ) tính số âm, như engine ghi khi cờ này bật.
-        outflows = _amounts(right, config["outflow_right"])
-        right_amounts = {
-            key: _signed(value, outflows.get(key)) for key, value in right_amounts.items()
-        }
     sides: dict[str, tuple[dict[RowKey, Decimal | None], Any, str]] = {
         "A": (left_amounts, _left_keys, "amount_left"),
         "B": (right_amounts, _right_keys, "amount_right"),
