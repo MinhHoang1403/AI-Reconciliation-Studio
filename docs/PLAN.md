@@ -25,7 +25,7 @@ Làm theo **lát cắt dọc**: mỗi giai đoạn kết thúc bằng một ch�
 | --- | --- | --- |
 | Tăng độ phủ của engine trên dữ liệu lạ | Kiểm mù: precision 100%, recall 98,33% (03/12/2026; 6 seed khác: precision 100%, recall 96,34–99,57%). Bộ thực tế và 6 biến thể seed khác (`--seed`): 4/5 cặp 100%, đơn ↔ sao kê precision 100%, recall 97,93–98,26%; mọi liên kết còn sót là dòng Nợ hoàn tiền cho đơn đã hủy (đang để ngoài phạm vi) | Không chỉnh quy tắc theo bộ kiểm mù. Ghép dòng Nợ hoàn tiền cần đổi cả bước kiểm chứng (đang đọc tiền từ cột Có) và quyết định 2026-11-23 |
 | Ánh xạ khi không có Gemini | Trên bộ thực tế, chỉ quy tắc thì vài cột sai ("Số chứng từ" thành mã tham chiếu ngân hàng, "Thời điểm đặt" bỏ trống, sheet sàn nhận là sao kê); có Gemini thì đúng hết | Đo bằng `tools/evaluate_mapping.py` trước khi thêm tên cột thay thế |
-| Tốc độ ở 100.000 đơn | Đối soát cả chuỗi khoảng 65 giây, xuất Excel khoảng 50 giây; ở 10.000 đơn chỉ vài giây | Đo bằng `tools/measure_scale.py` trước và sau khi sửa |
+| Tốc độ ở 100.000 đơn | Đo 03/12/2026 (`tools/measure_scale.py`, SQLite tạm): đối soát cả chuỗi khoảng 32 giây (trước 39–43), mở Báo cáo 5 giây, Excel khoảng 32 giây, CSV khoảng 19 giây; ở 10.000 đơn chỉ vài giây. Phần còn lại chủ yếu là ghi 241.000 kết quả và đọc lại để kiểm chứng, dựng báo cáo đầy đủ và xlsxwriter ghi 3,2 triệu ô | Đo bằng `tools/measure_scale.py` trước và sau khi sửa |
 | Hạn mức Gemini | Gói miễn phí 500 yêu cầu/ngày, làm mới 15:00 giờ Việt Nam | Đổi gói hoặc model cần đo lại bộ 10 câu |
 | Image backend 1,66 GB | Chạy ổn | Có thể làm gọn khi cần |
 | Nhiều tiến trình backend, đăng nhập | Ngoài phạm vi demo (một người dùng, một tiến trình; bộ phát SSE nằm trong bộ nhớ) | Phải đổi khi đưa lên chạy thật |

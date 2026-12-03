@@ -29,6 +29,7 @@ from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, timedelta
 from decimal import Decimal
+from functools import lru_cache
 from typing import Any
 
 import numpy as np
@@ -89,10 +90,14 @@ DATE_IN_TEXT = r"(?<!\d)(\d{1,2})/(\d{1,2})/(\d{4})(?!\d)"
 # (config/domains/sales/vocabulary.json, "transfer_noise_words").
 NOISE_WORDS = set(config_files.vocabulary().transfer_noise_words)
 # Cụm nghiệp vụ bỏ trọn cụm ("tien hang", "thanh toan"): từng chữ của cụm cũng là họ, tên người
-# (Hằng, Thanh, Toàn…) nên chỉ bỏ khi đứng thành cụm.
-NOISE_PHRASES = [
-    tuple(phrase.split()) for phrase in config_files.vocabulary().transfer_noise_phrases
-]
+# (Hằng, Thanh, Toàn…) nên chỉ bỏ khi đứng thành cụm. Xếp theo chữ đầu để mỗi vị trí chỉ thử
+# các cụm bắt đầu bằng đúng chữ đó.
+NOISE_PHRASES: dict[str, list[tuple[str, ...]]] = defaultdict(list)
+for _phrase in config_files.vocabulary().transfer_noise_phrases:
+    NOISE_PHRASES[_phrase.split()[0]].append(tuple(_phrase.split()))
+# Số giá trị ghi nhớ của các hàm thuần đọc lại nhiều lần trong một lần đối soát chuỗi (cùng bảng
+# sao kê ở nhiều cặp, cả lúc dò cặp lẫn lúc ghép): đủ cho bảng vài trăm nghìn dòng.
+CACHE_SIZE = 1 << 18
 
 
 @dataclass
@@ -246,6 +251,9 @@ def _day_vi(value: date | None) -> str:
 # ---------------------------------------------------------------- tách mã từ nội dung
 
 
+NOT_KEY_CHAR = re.compile(r"[^0-9A-Z]")
+
+
 def key_form(value: str) -> str:
     """Dạng dùng để so một mã: viết hoa, bỏ mọi ký tự không phải chữ hay số.
 
@@ -253,7 +261,12 @@ def key_form(value: str) -> str:
     thường ("w26120045" chính là W2612-0045). Chuẩn hóa dạng giá trị trước khi so là bước tiền
     xử lý của bài toán ghép bản ghi (Christen, *Data Matching*, 2012, chương 3).
     """
-    return re.sub(r"[^0-9A-Z]", "", value.upper())
+    return _key_form(value)
+
+
+@lru_cache(maxsize=CACHE_SIZE)
+def _key_form(value: str) -> str:
+    return NOT_KEY_CHAR.sub("", value.upper())
 
 
 # Một hình dạng mã phải chiếm ít nhất ngần này phần số mã mới được đưa vào mẫu, và tối đa ngần
@@ -375,16 +388,21 @@ def extract_keys(text: str | None, extract: dict[str, str]) -> list[str]:
     """Các khóa tách được từ một ô chữ, theo thứ tự xuất hiện, không lặp."""
     if not text:
         return []
+    return list(_extract_keys(text, extract["kind"], extract.get("pattern", "")))
+
+
+@lru_cache(maxsize=CACHE_SIZE)
+def _extract_keys(text: str, kind: str, pattern: str) -> tuple[str, ...]:
     found: list[str] = []
-    if extract["kind"] == "date":
+    if kind == "date":
         for day, month, year in re.findall(DATE_IN_TEXT, text):
             try:
                 found.append(date(int(year), int(month), int(day)).isoformat())
             except ValueError:
                 continue
     else:
-        found = re.findall(extract["pattern"], text.upper())
-    return list(dict.fromkeys(found))
+        found = re.findall(pattern, text.upper())
+    return tuple(dict.fromkeys(found))
 
 
 def description_name(text: str | None, keys: list[str]) -> str | None:
@@ -394,6 +412,11 @@ def description_name(text: str | None, keys: list[str]) -> str | None:
     """
     if not text:
         return None
+    return _description_name(text, tuple(keys))
+
+
+@lru_cache(maxsize=CACHE_SIZE)
+def _description_name(text: str, keys: tuple[str, ...]) -> str | None:
     plain = text.upper()
     for key in keys:
         plain = plain.replace(key.upper(), " ")
@@ -401,8 +424,8 @@ def description_name(text: str | None, keys: list[str]) -> str | None:
     # Chữ thuộc bất kỳ cụm nghiệp vụ nào đều bỏ, kể cả khi hai cụm chồng nhau ("tien don hang"
     # chứa "tien don" và "don hang"); không quét tham lam để thứ tự cụm không đổi kết quả.
     covered: set[int] = set()
-    for start in range(len(words)):
-        for phrase in NOISE_PHRASES:
+    for start, word in enumerate(words):
+        for phrase in NOISE_PHRASES.get(word, ()):
             if tuple(words[start : start + len(phrase)]) == phrase:
                 covered.update(range(start, start + len(phrase)))
     tokens = [
@@ -449,8 +472,13 @@ def _left_keys(value: Any) -> list[str]:
     return [str(value)]
 
 
-def rows_of(frame: pl.DataFrame, config: ReconConfig, side: str) -> list[Row]:
-    """Đọc các trường cần cho đối soát, sắp theo số dòng gốc để kết quả không phụ thuộc thứ tự."""
+def rows_of(
+    frame: pl.DataFrame, config: ReconConfig, side: str, with_names: bool = True
+) -> list[Row]:
+    """Đọc các trường cần cho đối soát, sắp theo số dòng gốc để kết quả không phụ thuộc thứ tự.
+
+    `with_names=False`: bỏ tách tên người chuyển (bước chọn trường chỉ cần mã và danh mục).
+    """
     frame = frame.sort(ROW_REF)
     left = side == "A"
     amounts = _column(frame, config.amount_left if left else config.amount_right)
@@ -461,7 +489,7 @@ def rows_of(frame: pl.DataFrame, config: ReconConfig, side: str) -> list[Row]:
         raw_keys: list[list[str]] = [
             _left_keys(value) for value in _column(frame, config.key_left)
         ]
-        names = _column(frame, "customer_name_key")
+        names = _column(frame, "customer_name_key") if with_names else [None] * frame.height
         outflows = [False] * frame.height
     else:
         if config.key_right:
@@ -472,7 +500,9 @@ def rows_of(frame: pl.DataFrame, config: ReconConfig, side: str) -> list[Row]:
                         _column(frame, config.extract["source"])]
         else:
             raw_keys = [[] for _ in range(frame.height)]
-        if config.name_right:
+        if not with_names:
+            names = [None] * frame.height
+        elif config.name_right:
             names = [
                 description_name(text, keys)
                 for text, keys in zip(_column(frame, config.name_right), raw_keys, strict=True)
@@ -638,9 +668,17 @@ def suggest_config(left: pl.DataFrame, right: pl.DataFrame) -> tuple[ReconConfig
     ]
     if not amount_pairs:
         raise ValueError("Hai bảng cần có cột số tiền để đối soát.")
-    links = (
-        _links(rows_of(left, config, "A"), rows_of(right, config, "B")) if config.key_left else []
+    # Dòng hai bên dựng một lần cho cả dò cột tiền, ngày lẫn phạm vi: các bước này chỉ dùng mã,
+    # số dòng và danh mục, mà mã chỉ phụ thuộc cột khóa và mẫu tách đã chọn ở trên.
+    key_rows = (
+        (
+            rows_of(left, config, "A", with_names=False),
+            rows_of(right, config, "B", with_names=False),
+        )
+        if config.key_left
+        else None
     )
+    links = _links(*key_rows) if key_rows else []
     left_money = {name: dict(zip(left[ROW_REF].to_list(), left[name].to_list(), strict=True))
                   for name in _fields_of(left, "MONEY")}
     right_money = {name: dict(zip(right[ROW_REF].to_list(), right[name].to_list(), strict=True))
@@ -687,12 +725,15 @@ def suggest_config(left: pl.DataFrame, right: pl.DataFrame) -> tuple[ReconConfig
         config.settle_days = DEFAULT_SETTLE_DAYS if best_date[2] >= SETTLEMENT_LAG_SHARE else 0
     else:
         config.settle_days = 0
-    config.excluded, evidence["scope"] = _suggest_scope(left, right, config)
+    config.excluded, evidence["scope"] = _suggest_scope(left, right, config, key_rows)
     return config, evidence
 
 
 def _suggest_scope(
-    left: pl.DataFrame, right: pl.DataFrame, config: ReconConfig
+    left: pl.DataFrame,
+    right: pl.DataFrame,
+    config: ReconConfig,
+    key_rows: tuple[list[Row], list[Row]] | None = None,
 ) -> tuple[dict[str, dict[str, list[str]]], list[dict[str, Any]]]:
     """Giá trị phân loại không bao giờ khớp mã với bên kia thì để ngoài phạm vi.
 
@@ -703,7 +744,12 @@ def _suggest_scope(
     evidence: list[dict[str, Any]] = []
     if not config.key_left:
         return excluded, evidence
-    rows = {"LEFT": rows_of(left, config, "A"), "RIGHT": rows_of(right, config, "B")}
+    if key_rows is None:
+        key_rows = (
+            rows_of(left, config, "A", with_names=False),
+            rows_of(right, config, "B", with_names=False),
+        )
+    rows = {"LEFT": key_rows[0], "RIGHT": key_rows[1]}
     for side, other in (("LEFT", "RIGHT"), ("RIGHT", "LEFT")):
         other_keys = {key_form(key) for row in rows[other] for key in row.keys}
         for name in SCOPE_FIELDS:

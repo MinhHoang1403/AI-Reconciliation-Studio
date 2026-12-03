@@ -37,11 +37,12 @@ RESULT_HEADERS = (
     "Ghi chú",
 )
 EXCEPTION_HEADERS = ("Tuổi (ngày, tới cuối kỳ)",) + RESULT_HEADERS
-FORMULA_START = ("=", "+", "-", "@", "\t", "\r", "\n")
+FORMULA_START = frozenset(("=", "+", "-", "@", "\t", "\r", "\n"))
 
 
 def safe_text(value: str) -> str:
-    return "'" + value if value.startswith(FORMULA_START) else value
+    # So ký tự đầu với một tập hợp: hàm được gọi hàng triệu lần khi xuất kỳ lớn.
+    return "'" + value if value[:1] in FORMULA_START else value
 
 
 def _amount(value: str | None) -> Decimal | None:
