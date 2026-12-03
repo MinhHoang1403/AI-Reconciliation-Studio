@@ -11,10 +11,13 @@ import codecs
 import csv
 import io
 import unicodedata
+import zipfile
 from dataclasses import dataclass
 
 import fastexcel
 import polars as pl
+
+from studio.config import settings
 
 # Tên cột kỹ thuật chứa số dòng gốc trong tệp Parquet.
 ROW_REF = "__row_ref"
@@ -110,10 +113,36 @@ def read_csv(content: bytes) -> RawSheet:
     return RawSheet(name=None, frame=frame)
 
 
+# Tệp .xlsx là tệp ZIP: tổng dung lượng sau khi giải nén tối đa bằng ngần này lần giới hạn tải
+# lên. Đo: tệp Excel thật 100.000 dòng, 12 cột nặng 6,6 MB, giải nén 52 MB (gấp khoảng 8 lần),
+# nên tệp thật 50 MB vẫn dưới mức này; tệp nén "bom" (gấp hàng trăm lần) bị từ chối trước khi
+# đọc vào bộ nhớ (OWASP File Upload Cheat Sheet: giới hạn dung lượng sau giải nén).
+MAX_XLSX_EXPANSION = 10
+
+
+def _check_unpacked_size(content: bytes) -> None:
+    try:
+        with zipfile.ZipFile(io.BytesIO(content)) as archive:
+            unpacked = sum(entry.file_size for entry in archive.infolist())
+    except zipfile.BadZipFile as error:
+        raise ReadError("Tệp không phải Excel .xlsx hợp lệ.") from error
+    limit = MAX_XLSX_EXPANSION * settings.max_upload_bytes
+    if unpacked > limit:
+
+        def megabytes(size: int) -> str:
+            return f"{size // (1024 * 1024):,}".replace(",", ".")  # 1.024 MB kiểu Việt Nam
+
+        raise ReadError(
+            f"Tệp Excel quá lớn khi giải nén ({megabytes(unpacked)} MB, giới hạn "
+            f"{megabytes(limit)} MB). Hãy tách tệp hoặc lưu thành CSV."
+        )
+
+
 def read_xlsx(content: bytes) -> list[RawSheet]:
     """Đọc mọi sheet đang hiển thị; sheet ẩn thường là bảng tra cứu nội bộ nên bỏ qua."""
     if not content.startswith(b"PK"):
         raise ReadError("Tệp không phải Excel .xlsx hợp lệ.")
+    _check_unpacked_size(content)
     try:
         reader = fastexcel.read_excel(content)
         sheets: list[RawSheet] = []
@@ -183,17 +212,24 @@ def _unique_names(raw_names: list[str | None]) -> list[str]:
     return names
 
 
+# Số dòng dữ liệu xem thử để biết cột dưới tiêu đề tầng hai chứa số hay chữ.
+SUB_HEADER_SAMPLE_ROWS = 20
+
+
 def _sub_header(
-    header_values: list[str | None], below: tuple[object, ...]
+    header_values: list[str | None], frame: pl.DataFrame, header_index: int
 ) -> list[str | None] | None:
     """Tên cột ghép khi tiêu đề có hai tầng, hoặc None nếu dòng dưới là dữ liệu.
 
     Sao kê ngân hàng hay gộp ô "Phát sinh" phía trên hai ô "Nợ", "Có" ở dòng dưới. Sau khi đọc,
     ô gộp chỉ còn giá trị ở ô đầu, nên dòng dưới được coi là tầng thứ hai khi: mọi ô có giá trị
-    đều là chữ, có ít ô hơn dòng tiêu đề (không phải một dòng dữ liệu đầy đủ), và ít nhất một
-    ô nằm dưới ô tiêu đề trống (phần còn lại của ô gộp). Tên cột ghép theo cách pandas đọc tiêu
-    đề nhiều tầng: tầng trên (kéo sang phải qua các ô trống) rồi tầng dưới, "Phát sinh Nợ".
+    đều là chữ, có ít ô hơn dòng tiêu đề (không phải một dòng dữ liệu đầy đủ), ít nhất một ô
+    nằm dưới ô tiêu đề trống (phần còn lại của ô gộp), và cột dưới mỗi ô đó chứa số, ngày hay
+    tiền. Điều kiện cuối giữ lại dòng dữ liệu đầu chỉ điền vài ô chữ (tên khách, ghi chú) dưới
+    một cột không có tên. Tên cột ghép theo cách pandas đọc tiêu đề nhiều tầng: tầng trên (kéo
+    sang phải qua các ô trống) rồi tầng dưới, "Phát sinh Nợ".
     """
+    below = frame.row(header_index + 1)
     labels = [None if value is None else str(value).strip() or None for value in below]
     filled = [label for label in labels if label is not None]
     header_count = sum(1 for value in header_values if value not in (None, ""))
@@ -205,6 +241,22 @@ def _sub_header(
         label is not None and header_values[position] in (None, "")
         for position, label in enumerate(labels)
     ):
+        return None
+    # Cột dưới ô tầng hai: có giá trị thì phần lớn phải là số, ngày, tiền (cột "Nợ" có thể trống
+    # ở mọi dòng xem thử); ít nhất một cột như vậy phải có giá trị.
+    sample = frame.slice(header_index + 2, SUB_HEADER_SAMPLE_ROWS)
+    numeric_columns = 0
+    for position, label in enumerate(labels):
+        if label is None:
+            continue
+        values = [
+            text for value in sample[sample.columns[position]].to_list()
+            if value is not None and (text := str(value).strip())
+        ]
+        if sum(_looks_like_label(text) for text in values) > len(values) * 0.2:
+            return None
+        numeric_columns += bool(values)
+    if numeric_columns == 0:
         return None
     names: list[str | None] = []
     parent: str | None = None
@@ -234,7 +286,7 @@ def build_table(raw: RawSheet, header_index: int | None) -> ReadTable:
         else [None if value is None else str(value) for value in frame.row(header_index)]
     )
     if header_index is not None and header_index + 1 < frame.height:
-        merged = _sub_header(header_values, frame.row(header_index + 1))
+        merged = _sub_header(header_values, frame, header_index)
         if merged is not None:
             header_values = merged
             data_start += 1

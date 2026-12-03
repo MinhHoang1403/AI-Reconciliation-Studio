@@ -42,6 +42,10 @@ services:
       postgres:
         condition: service_healthy
     restart: unless-stopped
+    # Bỏ mọi quyền đặc biệt của nhân Linux và cấm tự nâng quyền (OWASP Docker Security
+    # Cheat Sheet, quy tắc 3 và 4); tiến trình đã chạy bằng người dùng thường.
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
 
   frontend:
     build: ./frontend
@@ -52,6 +56,10 @@ services:
       backend:
         condition: service_healthy
     restart: unless-stopped
+    # Bỏ mọi quyền đặc biệt của nhân Linux và cấm tự nâng quyền (OWASP Docker Security
+    # Cheat Sheet, quy tắc 3 và 4); tiến trình đã chạy bằng người dùng thường.
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
 
 volumes:
   database:
