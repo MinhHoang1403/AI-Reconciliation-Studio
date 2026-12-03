@@ -24,14 +24,18 @@ from fastapi.testclient import TestClient
 from studio import main
 from studio.config import settings
 from studio.matching_rounds import key_match
-from studio.reading import RawSheet, ReadError, build_table, read_xlsx
+from studio.reading import ROW_REF, RawSheet, ReadError, build_table, read_xlsx
+from studio.recon_verification import verify
 from studio.reconciliation import (
     ReconConfig,
     Row,
+    Side,
     description_name,
     extract_keys,
     key_form,
     learn_code_pattern,
+    reconcile,
+    summarize,
 )
 from studio.value_parsers import is_cancelled_status, is_summary_label
 
@@ -247,6 +251,87 @@ def test_underpayment_and_top_up_with_the_same_code_are_grouped() -> None:
         config,
     )
     assert sorted(r.kind for r in outcome.results) == ["AMOUNT_MISMATCH", "DUPLICATE"]
+
+
+def _bank_refund_case(signed: bool) -> tuple[pl.DataFrame, pl.DataFrame, ReconConfig]:
+    """Hai đơn (một đã hủy) trả bằng chuyển khoản; sao kê có tiền vào của cả hai, một dòng Nợ
+    hoàn tiền cho đơn đã hủy, một dòng Nợ chi lương và một dòng Nợ ghi mã không có đơn."""
+    money = pl.Decimal(20, 2)
+    orders = pl.DataFrame(
+        {
+            ROW_REF: [2, 3],
+            "order_id": ["W2612-0242", "W2612-0243"],
+            "amount": [Decimal(877_000), Decimal(500_000)],
+            "is_cancelled": [True, False],
+        },
+        schema={ROW_REF: pl.Int64, "order_id": pl.String, "amount": money,
+                "is_cancelled": pl.Boolean},
+    )
+    bank = pl.DataFrame(
+        {
+            ROW_REF: [8, 9, 10, 11, 12],
+            "description": ["w26120242 chuyen khoan", "W2612-0243 CK", "HOAN TIEN DON W2612-0242",
+                            "TRA LUONG THANG 11", "HOAN TIEN DON W2612-0999"],
+            "credit": [Decimal(877_000), Decimal(500_000), None, None, None],
+            "debit": [None, None, Decimal(877_000), Decimal(48_500_000), Decimal(120_000)],
+        },
+        schema={ROW_REF: pl.Int64, "description": pl.String, "credit": money, "debit": money},
+    )
+    config = ReconConfig(
+        key_left="order_id", key_right=None, amount_left="amount", amount_right="credit",
+        extract={"source": "description", "kind": "code", "pattern": r"W\d{4}[^A-Z0-9]?\d{4}"},
+        outflow_right="debit", signed_outflow=signed,
+    )
+    return orders, bank, config
+
+
+def _run_and_verify(signed: bool) -> tuple[list[Any], dict[str, Any]]:
+    orders, bank, config = _bank_refund_case(signed)
+    results = reconcile(Side(orders), Side(bank), config)
+    stored = [
+        {"kind": r.kind, "left_refs": r.left_refs, "right_refs": r.right_refs,
+         "amount_left": r.amount_left, "amount_right": r.amount_right}
+        for r in results
+    ]
+    report = verify(orders, bank, stored, config.to_json(), summarize(results))
+    return results, report
+
+
+def test_bank_refund_of_a_cancelled_order_is_grouped_with_it() -> None:
+    """Owner chọn ghép dòng Nợ hoàn tiền (03/12/2026): dòng tiền ra ghi mã của một đơn đã ghép
+    vào cùng kết quả với đơn đó, chờ xác nhận; tiền ra không có chủ vẫn ngoài phạm vi."""
+    results, report = _run_and_verify(signed=True)
+    assert report["passed"], report
+    by_refs = {(tuple(r.left_refs), tuple(r.right_refs)): r for r in results}
+    refund = by_refs[((2,), (8, 10))]
+    assert refund.kind == "AMOUNT_MISMATCH" and refund.needs_review
+    assert refund.amount_right == 0  # 877.000 vào, 877.000 hoàn lại
+    codes = [reason["code"] for reason in refund.reasons]
+    assert codes[0] == "REFUND" and "CANCELLED_REFUNDED" in codes
+    assert "thực nhận 0đ" in refund.reasons[0]["text"]
+    assert by_refs[((3,), (9,))].kind == "MATCHED"
+    # Chi lương và hoàn tiền cho mã không có đơn: vẫn ngoài phạm vi, tiền ghi số âm.
+    for ref, amount in ((11, -48_500_000), (12, -120_000)):
+        item = by_refs[((), (ref,))]
+        assert item.kind == "OUT_OF_SCOPE" and item.amount_right == amount
+
+
+def test_old_runs_without_the_flag_keep_debit_lines_out_of_scope() -> None:
+    """Lần chạy cũ (cấu hình không có signed_outflow) giữ cách cũ và vẫn qua kiểm chứng."""
+    results, report = _run_and_verify(signed=False)
+    assert report["passed"], report
+    out = {r.right_refs[0] for r in results if r.kind == "OUT_OF_SCOPE" and r.right_refs}
+    assert out == {10, 11, 12}
+
+
+def test_refund_code_shared_by_two_results_is_not_guessed() -> None:
+    orders, bank, config = _bank_refund_case(True)
+    orders = pl.concat([orders, orders.with_columns(pl.Series(ROW_REF, [4, 5]))])
+    bank = pl.concat([bank, bank.filter(pl.col(ROW_REF) <= 9).with_columns(
+        pl.Series(ROW_REF, [13, 14]))])
+    results = reconcile(Side(orders), Side(bank), config)
+    refund = next(r for r in results if 10 in r.right_refs)
+    assert refund.kind == "OUT_OF_SCOPE"
 
 
 # ---------------------------------------------------------------- cả chuỗi so với đáp án

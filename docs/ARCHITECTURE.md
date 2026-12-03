@@ -155,7 +155,7 @@ Mỗi kết quả lưu **điểm và lý do** (trường nào khớp, lệch bao
 Sau mỗi lần chạy, một module **độc lập** (không gọi lại engine) kiểm:
 
 - mỗi dòng của A và B nằm trong đúng một kết quả;
-- tổng tiền từng bên được bảo toàn;
+- tổng tiền từng bên được bảo toàn (sao kê tính có dấu: Có, hoặc −Nợ với dòng tiền ra, ở các lần chạy có ghép hoàn tiền);
 - số dòng theo từng loại cộng lại đúng tổng;
 - mọi `row_ref` trỏ tới dòng có thật.
 
