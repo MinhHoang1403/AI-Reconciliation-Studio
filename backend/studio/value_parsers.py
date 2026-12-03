@@ -231,9 +231,6 @@ def name_match_key(name: str) -> str:
 
 # Từ cho biết đơn đã hủy hoặc hoàn tiền (so sau khi bỏ dấu).
 CANCELLED_WORDS = _WORDS.cancelled_status_words
-# Từ cho biết việc hủy/hoàn chỉ một phần: đơn vẫn có hiệu lực, vẫn phải có tiền về (như Shopify
-# phân biệt "refunded" với "partially_refunded" ở trạng thái thanh toán của đơn).
-PARTIAL_WORDS = _WORDS.partial_status_words
 # Nhãn của dòng tổng, dòng số dư trong tệp xuất (so cả ô, chữ thường, GIỮ NGUYÊN dấu): bỏ dấu
 # thì "Tống" (họ), "Công" (tên) trùng "tổng", "cộng" và cả dòng giao dịch bị bỏ nhầm. Tệp xuất
 # không dấu chỉ được nhận qua nhãn nhiều từ ("TONG CONG", "SO DU DAU KY") trong tệp cấu hình.
@@ -243,11 +240,8 @@ SUMMARY_LABELS = frozenset(
 
 
 def is_cancelled_status(status: str) -> bool:
-    """So theo từ trọn vẹn: "huy" khớp "Đã hủy" nhưng không khớp "Chuyển khoản", "Khuyến mãi".
-    "Hoàn tiền một phần" không phải đơn hủy."""
+    """So theo từ trọn vẹn: "huy" khớp "Đã hủy" nhưng không khớp "Chuyển khoản", "Khuyến mãi"."""
     padded = f" {name_match_key(status)} "
-    if any(f" {word} " in padded for word in PARTIAL_WORDS):
-        return False
     return any(f" {word} " in padded for word in CANCELLED_WORDS)
 
 

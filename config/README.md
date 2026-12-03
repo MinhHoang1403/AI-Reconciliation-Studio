@@ -12,7 +12,6 @@ Python chỉ **đọc** các tệp này; không cần mở code để thêm tên
 | Đổi cột bắt buộc, cột khóa, cách nhận ra loại bảng | `domains/sales/table-kinds.json` | `required`, `key_field`, `detect` |
 | Thêm từ viết tắt trong tên cột (`sdt` → "so dien thoai") | `domains/sales/vocabulary.json` | `column_abbreviations` |
 | Thêm từ chỉ đơn hủy / hoàn tiền | `domains/sales/vocabulary.json` | `cancelled_status_words` |
-| Thêm từ chỉ hủy/hoàn một phần (đơn vẫn phải có tiền về) | `domains/sales/vocabulary.json` | `partial_status_words` |
 | Thêm nhãn dòng tổng, số dư tự bỏ khi làm sạch (so cả ô, chữ thường, **giữ dấu**; nhãn không dấu chỉ ghi dạng nhiều từ như "tong cong", vì "tong", "cong" trùng họ Tống, tên Công) | `domains/sales/vocabulary.json` | `summary_row_labels` |
 | Thêm danh xưng bỏ đi khi so tên ("anh", "chú"…) | `domains/sales/vocabulary.json` | `honorifics` |
 | Thêm từ nghiệp vụ bỏ đi khi lấy tên người chuyển từ nội dung chuyển khoản | `domains/sales/vocabulary.json` | `transfer_noise_words` (từ không thể là tên người); `transfer_noise_phrases` (cụm bỏ trọn cụm, khi từng chữ cũng là họ, tên: "tien hang", "thanh toan") |

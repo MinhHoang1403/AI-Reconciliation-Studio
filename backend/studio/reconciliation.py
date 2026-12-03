@@ -124,10 +124,6 @@ class ReconConfig:
     name_right: str | None = None
     # Cột tiền ra của bên B: dòng chỉ có tiền ra thì ngoài phạm vi (ví dụ "debit").
     outflow_right: str | None = None
-    # Tiền bên B tính có dấu: dòng chỉ có tiền ra mang số âm (−Nợ), và dòng tiền ra ghi mã của
-    # một khoản đã ghép (hoàn tiền cho khách) được ghép kèm khoản đó. Lần chạy cũ không có cờ
-    # này (mặc định False) nên vẫn kiểm chứng như lúc chạy.
-    signed_outflow: bool = False
     # Khung chờ tiền về (ngày làm việc). Mặc định 0 (không chờ); suggest_config bật
     # DEFAULT_SETTLE_DAYS khi dữ liệu cho thấy bên B ghi sau bên A (có độ trễ tiền về).
     settle_days: int = 0
@@ -518,13 +514,6 @@ def rows_of(
             amount is None and outflow is not None and outflow > 0
             for amount, outflow in zip(amounts, outflow_values, strict=True)
         ]
-        if config.signed_outflow:
-            amounts = [
-                -outflow if is_outflow else amount
-                for amount, outflow, is_outflow in zip(
-                    amounts, outflow_values, outflows, strict=True
-                )
-            ]
     return [
         Row(
             ref=ref,
@@ -713,7 +702,6 @@ def suggest_config(left: pl.DataFrame, right: pl.DataFrame) -> tuple[ReconConfig
     config.amount_left, config.amount_right = best_amount[1]
     if config.amount_right == "credit" and "debit" in right.columns:
         config.outflow_right = "debit"
-        config.signed_outflow = True
 
     left_days = {name: dict(zip(left[ROW_REF].to_list(), left[name].to_list(), strict=True))
                  for name in _fields_of(left, "DATE")}
@@ -870,94 +858,6 @@ def _group_result(lefts: list[Row], rights: list[Row], how: str, config: ReconCo
     )
 
 
-def refund_result(
-    lefts: list[Row], rights: list[Row], refunds: list[Row], key: str, config: ReconConfig
-) -> Result:
-    """Một khoản đã ghép kèm các dòng hoàn tiền cùng mã (đã nằm trong `lefts`/`rights`): một
-    kết quả chung, luôn chờ xác nhận.
-
-    Owner chọn (03/12/2026) "ghép kèm, chờ xác nhận": chủ cửa hàng thấy ngay đơn có hoàn tiền
-    và số thực nhận, xác nhận một lần, thay vì thấy dòng hoàn tiền là "Trùng" hay ngoài phạm vi.
-    """
-    result = _group_result(lefts, rights, "KEY", config)
-    refund_refs = {id(row) for row in refunds}
-    on_right = any(id(row) in refund_refs for row in rights)
-    paid = _total([row for row in (rights if on_right else lefts) if id(row) not in refund_refs])
-    refunded = sum((row.amount for row in refunds if row.amount is not None), Decimal(0))
-    text = f"Có hoàn tiền {money_dong(abs(refunded))} cùng mã {key}"
-    if paid is not None:
-        text += f", thực nhận {money_dong(paid + refunded)}"
-    result.reasons.insert(0, _reason("REFUND", text + "."))
-    if any(row.cancelled for row in lefts):
-        result.reasons.append(
-            _reason(
-                "CANCELLED_REFUNDED",
-                "Đơn đã hủy, tiền đã hoàn lại đủ."
-                if paid is not None and paid + refunded == 0
-                else "Đơn đã hủy nhưng tiền chưa hoàn lại đủ.",
-            )
-        )
-    result.needs_review = True
-    return result
-
-
-PAIRED_KINDS = ("MATCHED", "AMOUNT_MISMATCH", "ONE_TO_MANY", "MANY_TO_ONE")
-
-
-def _attach_outflow_refunds(
-    results: list[Result],
-    refunds: list[Row],
-    rows_left: list[Row],
-    rows_right: list[Row],
-    config: ReconConfig,
-) -> list[Result]:
-    """Ghép mỗi dòng tiền ra có mã vào kết quả đã ghép có dòng bên A mang đúng mã đó.
-
-    Chỉ ghép khi có đúng một kết quả như vậy (mã trùng ở nhiều kết quả thì không đoán) và
-    người dùng chưa gỡ cặp đó; còn lại dòng tiền ra vẫn ngoài phạm vi như trước. Thay thế kết
-    quả cũ ngay trong `results`; trả về các kết quả mới cho dòng không ghép được.
-    """
-    if not refunds:
-        return []
-    by_ref_left = {row.ref: row for row in rows_left}
-    by_ref_right = {row.ref: row for row in rows_right}
-    blocked = _blocked(config)
-    owners: dict[str, list[int]] = defaultdict(list)  # mã → vị trí các kết quả có mã đó
-    for index, item in enumerate(results):
-        if item.kind in PAIRED_KINDS:
-            codes = {
-                key_form(key) for ref in item.left_refs for key in by_ref_left[ref].keys
-            }
-            for code in codes:
-                owners[code].append(index)
-    attached: dict[int, list[Row]] = defaultdict(list)
-    leftover: list[Result] = []
-    for row in refunds:
-        found = {index for key in row.keys for index in owners.get(key_form(key), [])}
-        owner = next(iter(found)) if len(found) == 1 else None
-        if owner is not None and not any(
-            (ref, row.ref) in blocked for ref in results[owner].left_refs
-        ):
-            attached[owner].append(row)
-            continue
-        leftover.append(
-            _single(
-                "OUT_OF_SCOPE",
-                row,
-                "B",
-                [_reason("OUTFLOW", "Tiền ra (cột Nợ), không thuộc đối soát bán hàng.")],
-                False,
-            )
-        )
-    for index, extra in attached.items():
-        item = results[index]
-        lefts = [by_ref_left[ref] for ref in item.left_refs]
-        rights = [by_ref_right[ref] for ref in item.right_refs] + extra
-        key = extra[0].key or ""
-        results[index] = refund_result(lefts, rights, extra, key, config)
-    return leftover
-
-
 def _ambiguous_result(
     lefts: list[Row], rights: list[Row], pairs: list[dict[str, Any]], text: str
 ) -> Result:
@@ -1043,10 +943,8 @@ def reconcile(left: Side, right: Side, config: ReconConfig) -> list[Result]:
     # Ngày cuối của dữ liệu bên B: tiền chưa về tới ngày này mà còn trong hạn thì chờ.
     period_end = max((row.day for row in rows_right if row.day), default=None)
 
-    # 1–2. Ngoài phạm vi, tiền ra và dữ liệu chưa sạch: không tham gia ghép. Dòng tiền ra
-    # ghi mã (hoàn tiền "HOAN TIEN DON W2612-0242") để riêng, ghép kèm sau các vòng khớp.
+    # 1–2. Ngoài phạm vi, tiền ra và dữ liệu chưa sạch: không tham gia ghép.
     pools: dict[str, list[Row]] = {}
-    refunds: list[Row] = []
     for side, rows, source, scope in (
         ("A", rows_left, left, config.excluded.get("LEFT", {})),
         ("B", rows_right, right, config.excluded.get("RIGHT", {})),
@@ -1066,8 +964,6 @@ def reconcile(left: Side, right: Side, config: ReconConfig) -> list[Result]:
                         False,
                     )
                 )
-            elif row.outflow and config.signed_outflow and row.keys:
-                refunds.append(row)
             elif row.outflow:
                 results.append(
                     _single(
@@ -1110,9 +1006,6 @@ def reconcile(left: Side, right: Side, config: ReconConfig) -> list[Result]:
         skipped.update(outcome.skipped)
         rest_left = [row for row in rest_left if row.ref not in outcome.used_left]
         rest_right = [row for row in rest_right if row.ref not in outcome.used_right]
-
-    # 3b. Dòng tiền ra ghi mã: ghép kèm khoản đã ghép của đúng mã đó, không thì ngoài phạm vi.
-    results += _attach_outflow_refunds(results, refunds, rows_left, rows_right, config)
 
     # 4. Còn lại (bước khóa, không tắt được: mỗi dòng phải nằm trong đúng một kết quả).
     for side, rows in (("A", rest_left), ("B", rest_right)):
