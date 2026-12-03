@@ -25,6 +25,7 @@ ra cùng kết quả (hạt giống cố định):
     uv run --locked python tools/make_realistic_fixtures.py
 """
 
+import argparse
 import csv
 import random
 import unicodedata
@@ -416,8 +417,15 @@ def build_bank(
 # ---------------------------------------------------------------- ghi tệp
 
 
+def workbook(name: str) -> xlsxwriter.Workbook:
+    """Sổ Excel ghi ngày tạo cố định để sinh lại ra tệp giống hệt từng byte."""
+    book = xlsxwriter.Workbook(OUT / name)
+    book.set_properties({"created": datetime(2026, 12, 3)})
+    return book
+
+
 def write_orders(orders: list[Order]) -> None:
-    book = xlsxwriter.Workbook(OUT / ORDERS_FILE)
+    book = workbook(ORDERS_FILE)
     sheet = book.add_worksheet("Đơn hàng")
     bold = book.add_format({"bold": True})
     money = book.add_format({"num_format": "#,##0"})
@@ -483,7 +491,7 @@ def write_wallet(lines: list[Line]) -> None:
 
 
 def write_market(lines: list[Line]) -> None:
-    book = xlsxwriter.Workbook(OUT / MARKET_FILE)
+    book = workbook(MARKET_FILE)
     bold = book.add_format({"bold": True})
     summary = book.add_worksheet("Tổng quan")
     summary.write_row(0, 0, ["Chỉ tiêu", "Giá trị"], bold)
@@ -520,7 +528,7 @@ def write_market(lines: list[Line]) -> None:
 
 
 def write_bank(lines: list[Line]) -> None:
-    book = xlsxwriter.Workbook(OUT / BANK_FILE)
+    book = workbook(BANK_FILE)
     sheet = book.add_worksheet("Sao kê")
     bold = book.add_format({"bold": True})
     sheet.write(0, 0, "NGÂN HÀNG TMCP MẪU - SAO KÊ TÀI KHOẢN", bold)
@@ -583,8 +591,15 @@ def write_answers(wallet: list[Line], market: list[Line], bank: list[Line]) -> i
 
 
 def main() -> None:
+    # --seed, --out: sinh biến thể chưa thấy để đo độ phủ (mặc định ra đúng bộ đã commit).
+    global OUT
+    parser = argparse.ArgumentParser(description="Sinh bộ kiểm thử thực tế có đáp án")
+    parser.add_argument("--seed", type=int, default=SEED)
+    parser.add_argument("--out", type=Path, default=OUT)
+    options = parser.parse_args()
+    OUT = options.out
     OUT.mkdir(parents=True, exist_ok=True)
-    rng = random.Random(SEED)
+    rng = random.Random(options.seed)
     orders = build_orders(rng)
     wallet = build_wallet(rng, orders)
     market = build_market(rng, orders)

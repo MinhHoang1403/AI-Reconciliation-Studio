@@ -25,7 +25,14 @@ from studio import main
 from studio.config import settings
 from studio.matching_rounds import key_match
 from studio.reading import RawSheet, ReadError, build_table, read_xlsx
-from studio.reconciliation import ReconConfig, Row, extract_keys, key_form, learn_code_pattern
+from studio.reconciliation import (
+    ReconConfig,
+    Row,
+    description_name,
+    extract_keys,
+    key_form,
+    learn_code_pattern,
+)
 from studio.value_parsers import is_cancelled_status, is_summary_label
 
 client = TestClient(main.app)
@@ -93,6 +100,18 @@ def test_partial_refund_status_is_not_a_cancelled_order() -> None:
     assert is_cancelled_status("Hoàn tiền")
     assert not is_cancelled_status("Hoàn tiền một phần")
     assert not is_cancelled_status("Partially refunded")
+
+
+def test_given_name_that_looks_like_a_noise_word_is_kept() -> None:
+    # Tên gọi Chi, Anh trùng danh xưng "chị", "anh" sau khi bỏ dấu: chỉ bỏ danh xưng ở đầu.
+    assert description_name("DANG THI CHI chuyen khoan", []) == "dang thi chi"
+    assert description_name("DANG NGOC ANH chuyen khoan", []) == "dang ngoc anh"
+    assert description_name("CK TIEN HANG CHI LAN", []) == "lan"
+    assert description_name("ANH CHUYEN KHOAN", []) is None
+    # Chữ của cụm nghiệp vụ ("tiền hàng", "thanh toán") cũng là tên Hằng, Thanh: chỉ bỏ trọn cụm.
+    assert description_name("PHAM THI HANG chuyen khoan", []) == "pham thi hang"
+    assert description_name("TRAN VAN THANH THANH TOAN TIEN HANG", []) == "tran van thanh"
+    assert description_name("THANH TOAN TIEN DON HANG", []) is None
 
 
 def test_summary_labels_match_whole_cells_only() -> None:

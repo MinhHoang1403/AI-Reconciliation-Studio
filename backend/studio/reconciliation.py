@@ -88,6 +88,11 @@ DATE_IN_TEXT = r"(?<!\d)(\d{1,2})/(\d{1,2})/(\d{4})(?!\d)"
 # Từ nghiệp vụ trong nội dung chuyển khoản, bỏ đi khi lấy tên người chuyển
 # (config/domains/sales/vocabulary.json, "transfer_noise_words").
 NOISE_WORDS = set(config_files.vocabulary().transfer_noise_words)
+# Cụm nghiệp vụ bỏ trọn cụm ("tien hang", "thanh toan"): từng chữ của cụm cũng là họ, tên người
+# (Hằng, Thanh, Toàn…) nên chỉ bỏ khi đứng thành cụm.
+NOISE_PHRASES = [
+    tuple(phrase.split()) for phrase in config_files.vocabulary().transfer_noise_phrases
+]
 
 
 @dataclass
@@ -392,13 +397,26 @@ def description_name(text: str | None, keys: list[str]) -> str | None:
     plain = text.upper()
     for key in keys:
         plain = plain.replace(key.upper(), " ")
+    words = name_match_key(plain).split()
+    # Chữ thuộc bất kỳ cụm nghiệp vụ nào đều bỏ, kể cả khi hai cụm chồng nhau ("tien don hang"
+    # chứa "tien don" và "don hang"); không quét tham lam để thứ tự cụm không đổi kết quả.
+    covered: set[int] = set()
+    for start in range(len(words)):
+        for phrase in NOISE_PHRASES:
+            if tuple(words[start : start + len(phrase)]) == phrase:
+                covered.update(range(start, start + len(phrase)))
     tokens = [
         token
-        for token in name_match_key(plain).split()
-        if token not in NOISE_WORDS
-        and token not in HONORIFICS
+        for index, token in enumerate(words)
+        if index not in covered
+        and token not in NOISE_WORDS
         and not any(char.isdigit() for char in token)
     ]
+    # Danh xưng chỉ bỏ ở ĐẦU tên ("ANH HOANG" → "hoang"), như name_match_key: tiếng Việt đặt
+    # danh xưng trước tên, còn cùng chữ đó ở cuối là tên gọi thật ("DANG THI CHI", "DANG NGOC
+    # ANH"); bỏ ở mọi vị trí từng làm mất tên gọi nên khoản chỉ ghi tên không ghép được.
+    while tokens and tokens[0] in HONORIFICS:
+        tokens.pop(0)
     return " ".join(tokens) or None
 
 

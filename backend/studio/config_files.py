@@ -20,7 +20,7 @@ import os
 import re
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
@@ -105,6 +105,8 @@ class VocabularyFile(_Strict):
     partial_status_words: tuple[str, ...]
     summary_row_labels: tuple[str, ...]
     transfer_noise_words: tuple[str, ...]
+    # Cụm nhiều từ bỏ đi trọn cụm: chữ trong cụm có thể là họ, tên người khi đứng riêng.
+    transfer_noise_phrases: tuple[Annotated[str, Field(pattern=r"^[a-z]+( [a-z]+)+$")], ...]
     masking_keep_words: tuple[str, ...]
 
 
