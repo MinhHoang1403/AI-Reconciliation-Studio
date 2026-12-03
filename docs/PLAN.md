@@ -15,6 +15,21 @@ Làm theo **lát cắt dọc**: mỗi giai đoạn kết thúc bằng một ch�
 | 6 | AI Assistant điều phối toàn bộ luồng | `phase-6` | Xong (đo thật bộ 10 câu ngày 25/11/2026: 10/10) |
 | 7 | Báo cáo, KPI, biểu đồ, xuất CSV/XLSX, nhận xét AI | `phase-7` | Xong (nhận xét AI đã thử với Gemini thật) |
 
+**Đã làm thêm sau Giai đoạn 7** (chi tiết trong [Quyết định](DECISIONS.md)): phiên làm việc tách bạch dữ liệu (`workspaces`); cấu hình nghiệp vụ tách ra `config/` và các vòng khớp tách thành tệp riêng; câu trả lời Assistant qua SSE; siết vòng ghép nhóm theo tổng tiền; tối ưu tốc độ ở 100.000 đơn; bộ dữ liệu thử lớn có đáp án; giữ một image dự phòng khi dựng lại.
+
+**Kiểm gần nhất (03/12/2026):** pytest 215 đạt, E2E 36 đạt (2 bỏ qua có chủ đích), 3/3 container healthy, CI xanh; AI Assistant 10/10 (đo 30/11/2026).
+
+### Việc còn mở (chưa lên kế hoạch, chọn khi phát triển tiếp)
+
+| Việc | Hiện trạng | Ghi chú |
+| --- | --- | --- |
+| Tăng độ phủ của engine trên dữ liệu lạ | Kiểm mù: precision 100%, recall 96,65%; 8 liên kết sót (chỉ ghi tên mà tiền về chậm 2 ngày; mã viết dính như `SO26005360`) nằm ở ngoại lệ, đứng đầu gợi ý ghép tay | Không chỉnh quy tắc theo bộ kiểm mù; cần dữ liệu hoặc nguồn mới để kiểm |
+| Tốc độ ở 100.000 đơn | Đối soát cả chuỗi khoảng 65 giây, xuất Excel khoảng 50 giây; ở 10.000 đơn chỉ vài giây | Đo bằng `tools/measure_scale.py` trước và sau khi sửa |
+| Hạn mức Gemini | Gói miễn phí 500 yêu cầu/ngày, làm mới 15:00 giờ Việt Nam | Đổi gói hoặc model cần đo lại bộ 10 câu |
+| Image backend 1,66 GB | Chạy ổn | Có thể làm gọn khi cần |
+| Nhiều tiến trình backend, đăng nhập | Ngoài phạm vi demo (một người dùng, một tiến trình; bộ phát SSE nằm trong bộ nhớ) | Phải đổi khi đưa lên chạy thật |
+| Đọc Docs/PDF, xuất PDF, khớp N:N, miền khác | Ngoài phạm vi demo ([Kiến trúc](ARCHITECTURE.md) mục 9) | Engine và cột `workspaces.domain` đã chừa chỗ |
+
 ## Bộ dữ liệu mẫu có đáp án
 
 Làm trước giai đoạn 1 và mở rộng dần, nằm trong `tests/fixtures/sales/`, sinh bằng script cố định. Gồm các tệp tổng hợp (không phải dữ liệu thật) mô phỏng 4 loại nguồn: **đơn hàng sàn TMĐT** (có phí sàn, tiền thực nhận), **đơn hàng phần mềm bán hàng**, **giao dịch cổng thanh toán** (có phí cổng, một lần chuyển gộp nhiều đơn), **sao kê ngân hàng** (cột Nợ/Có, mã đơn trong nội dung chuyển khoản; một tệp nhiều sheet). Mỗi tệp có tên cột khác nhau và có cài sẵn: lỗi định dạng, dòng trùng, thiếu khóa, lệch tiền, phí cổng thanh toán, một thanh toán cho nhiều đơn, mã đơn nằm trong nội dung chuyển khoản, tên gần giống nhau. Kèm một tệp **đáp án** ghi cặp nào khớp với cặp nào. Có thêm một bản lớn 100.000 dòng để đo hiệu năng.

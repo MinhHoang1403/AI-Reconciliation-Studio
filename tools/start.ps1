@@ -14,6 +14,18 @@ $changes = @(git status --porcelain -- backend frontend pyproject.toml uv.lock c
 if ($changes.Count -gt 0) { $revision = "$revision-dirty" }
 $env:STUDIO_REVISION = $revision
 
+# Giữ đúng một bản dự phòng: image đang chạy được gắn thêm nhãn :fallback trước khi build.
+# Bản dự phòng cũ hơn mất nhãn, thành image treo và bị bước dọn bên dưới xóa.
+# Quay về bản dự phòng: xem mục "Quay về bản trước" trong README.md.
+foreach ($service in @('backend', 'frontend')) {
+    $image = "ai-reconciliation-studio-${service}"
+    # `docker images -q` không ghi stderr khi thiếu image (PowerShell 5.1 coi stderr là lỗi khi Stop).
+    if (docker images -q "${image}:local") {
+        docker tag "${image}:local" "${image}:fallback"
+        if ($LASTEXITCODE -ne 0) { throw "Không gắn được nhãn dự phòng cho ${image}." }
+    }
+}
+
 docker compose up --detach --build --wait --remove-orphans
 if ($LASTEXITCODE -ne 0) { throw 'Build hoặc khởi động container thất bại.' }
 

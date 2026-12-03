@@ -37,7 +37,7 @@ flowchart LR
 | Gemini | `gemini-3.5-flash-lite` qua SDK `google-genai` | Gợi ý ánh xạ, gợi ý xử lý lỗi, Assistant gọi công cụ, viết nhận xét báo cáo |
 | Langfuse | Bộ Langfuse tự host **đã có sẵn trên Docker của máy** | Theo dõi từng câu chat: các bước gọi, độ trễ, token, lỗi |
 
-**Docker: 3 container** (frontend, backend, postgres), cổng duy nhất là `127.0.0.1` cho frontend. Với demo khoảng 100.000 dòng, các bước xử lý chạy nền ngay trong backend kèm bảng trạng thái job; chưa cần container Worker riêng ([R5](../RULES.md)). Khi đo thấy nghẽn thì mới tách.
+**Docker: 3 container** (frontend, backend, postgres), cổng duy nhất là `127.0.0.1` cho frontend. Với demo khoảng 100.000 dòng, các bước xử lý chạy nền ngay trong backend kèm bảng trạng thái job; chưa cần container Worker riêng ([R5](../RULES.md)). Khi đo thấy nghẽn thì mới tách. Mỗi lần dựng lại (`tools/start.ps1`), image đang chạy được giữ một bản nhãn `:fallback` để quay về khi bản mới lỗi; bản dự phòng cũ hơn bị dọn.
 
 **Vì sao chọn Polars:** Polars đọc CSV và Excel (engine calamine viết bằng Rust, tài liệu Polars ghi là nhanh nhất trong các engine Excel), xử lý 100.000 dòng trong bộ nhớ thoải mái, ghi Parquet trực tiếp ([Polars read_excel][polars-excel]). Một thư viện thay được cho pandas + openpyxl + pyarrow.
 
@@ -165,11 +165,13 @@ Kiểm chứng thất bại thì kết quả bị đánh dấu không dùng đư
 
 Gemini có **gọi công cụ** (function calling): model không tự chạy hàm, mà trả về tên hàm và tham số để backend chạy ([Gemini function calling][gemini-fc]). Công cụ là chính các hàm mà giao diện dùng.
 
-| Nhóm | Ví dụ | Quy tắc |
+25 công cụ, khai báo ở `assistant_tools.py`:
+
+| Nhóm | Công cụ | Quy tắc |
 | --- | --- | --- |
-| Đọc | `list_datasets`, `get_profile`, `get_mapping`, `list_issues`, `get_results`, `get_kpis` | Tự chạy |
-| Xử lý | `suggest_mapping`, `prepare_dataset`, `run_reconciliation`, `build_report` | Tự chạy, báo lại đã làm gì |
-| Thay đổi | `confirm_mapping`, `fix_cell`, `exclude_row`, `resolve_ambiguous` | Hiện **thẻ xác nhận** trong khung chat, người dùng bấm mới chạy |
+| Đọc (10) | `list_datasets`, `get_table_mapping`, `list_cleaning_issues`, `preview_rows`, `list_periods`, `get_reconciliation`, `get_report`, `list_exceptions`, `trace_row`, `get_history` | Tự chạy |
+| Xử lý (4) | `suggest_mapping_again`, `reconcile_period`, `reconcile_pair`, `verify_run` | Tự chạy, báo lại đã làm gì |
+| Thay đổi (11) | `confirm_mapping`, `set_column_field`, `fix_cell`, `decide_rows`, `accept_duplicates`, `set_date_order`, `choose_candidate`, `manual_match`, `unmatch_result`, `resolve_exceptions`, `set_note` | Hiện **thẻ xác nhận** trong khung chat, người dùng bấm mới chạy; thao tác đã có sẵn thì không tạo thẻ |
 
 **Bảo vệ** theo OWASP Top 10 cho ứng dụng LLM ([OWASP LLM 2025][owasp]):
 
@@ -222,7 +224,7 @@ Mỗi bước của luồng dữ liệu (mục 4) nằm ở đúng một nhóm f
 | Bước | Backend: xử lý | Backend: API | Giao diện | Kiểm thử |
 | --- | --- | --- | --- | --- |
 | 1–2. Tải và đọc tệp, hồ sơ cột | `storage.py` (tệp gốc, SHA-256), `reading.py` (CSV/XLSX, dòng tiêu đề, `row_ref`), `profiling.py`, `ingestion.py` (tác vụ nền) | `datasets_api.py` | `pages/DataPage`, `DatasetPage`, `UploadZone`, `TablePreview`, `ColumnProfileView` | `test_reading`, `test_datasets_api`, `test_profiling`, `test_upload_race` |
-| 3. Ánh xạ cột chuẩn | `sales_fields.py` (17 cột chuẩn), `mapping_rules.py` (quy tắc), `masking.py` (che dữ liệu), `mapping_service.py` (gộp với Gemini, loại bảng, bộ nhớ) | `mapping_api.py` | `MappingView` | `test_mapping` |
+| 3. Ánh xạ cột chuẩn | `sales_fields.py` (17 cột chuẩn, đọc từ `config/domains/sales/`), `mapping_rules.py` (quy tắc), `masking.py` (che dữ liệu), `mapping_service.py` (gộp với Gemini, loại bảng, bộ nhớ) | `mapping_api.py` | `MappingView` | `test_mapping` |
 | 4–6. Chuẩn hóa, làm sạch | `value_parsers.py` (tiền, ngày, mã, tên, điện thoại), `cleaning.py` (dựng bộ sạch, phát hiện vấn đề), `cleaning_ai.py` (Gemini gợi ý sửa ô), `table_locks.py` | `cleaning_api.py` | `CleaningView`, `CleanPreview` | `test_cleaning` |
 | 7–8. Chọn trường, đối soát | `reconciliation.py` (engine thuần: chọn trường, phạm vi, ca mơ hồ, chờ tiền về), `matching_rounds/` (mỗi vòng khớp một tệp: `key_match`, `score_match`, `group_match`; bật, tắt, thứ tự trong `config/rules/reconciliation.json`) | `recon_api.py` | `pages/ReconcilePage`, `ReconRunView`, `ChainView` | `test_reconciliation`, `test_phase5`, `test_recon_review_fixes` |
 | Kỳ, chuỗi ba bên, lưu kết quả | `recon_service.py` (kỳ, cặp nối được, hai lượt của chuỗi, dòng chờ kỳ trước, lựa chọn của người dùng) | `recon_api.py` | `ChainView` | `test_phase5` |
@@ -235,7 +237,7 @@ Mỗi bước của luồng dữ liệu (mục 4) nằm ở đúng một nhóm f
 | Phiên làm việc | `workspaces.py` (phiên của mỗi yêu cầu, kiểm đối tượng thuộc phiên) | `workspaces_api.py` (`/api/workspaces`) | `workspace.ts`, `WorkspaceContext.tsx`, `WorkspaceSwitcher`, `pages/WorkspacesPage` | `test_workspaces`; E2E `workspaces` |
 | Khung | `main.py`, `config.py`, `database.py`, `models.py`, `migrate.py` + `migrations/` | `/api/health`, `/api/ready`, `/api/status` | `App.tsx`, `navigation.ts`, `OverviewPage` | `test_status_api`, `test_migrations` |
 
-Kiểm hồi quy cho các lỗi tìm thấy khi rà toàn bộ nền: `test_foundation_review.py`. Ghép tay, gỡ ghép: `recon_api.py` (`/match`, `/unmatch`, `/match-candidates`), `MatchPicker`, `test_manual_match.py`. Kiểm mù đối soát: `tools/make_blind_fixtures.py` → `tests/fixtures/blind/`, đo ở `test_blind.py`. Đo tốc độ trọn luồng ở quy mô lớn: `tools/measure_scale.py` (cơ sở dữ liệu tạm, không gọi Gemini). E2E: `frontend/e2e/` (`data`, `recon`, `chain`, `assistant`, `shell`).
+Kiểm hồi quy cho các lỗi tìm thấy khi rà toàn bộ nền: `test_foundation_review.py`. Ghép tay, gỡ ghép: `recon_api.py` (`/match`, `/unmatch`, `/match-candidates`), `MatchPicker`, `test_manual_match.py`. Kiểm mù đối soát: `tools/make_blind_fixtures.py` → `tests/fixtures/blind/`, đo ở `test_blind.py`. Đo tốc độ trọn luồng ở quy mô lớn: `tools/measure_scale.py` (cơ sở dữ liệu tạm, không gọi Gemini). E2E: `frontend/e2e/` (`data`, `recon`, `chain`, `report`, `assistant`, `workspaces`, `shell`; bài tải tệp chạy trong phiên trống riêng tạo bởi `fresh-workspace.ts`).
 
 ## 9. Ngoài phạm vi demo
 
