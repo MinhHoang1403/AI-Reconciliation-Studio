@@ -15,7 +15,7 @@ Python chỉ **đọc** các tệp này; không cần mở code để thêm tên
 | Thêm từ chỉ hủy/hoàn một phần (đơn vẫn phải có tiền về) | `domains/sales/vocabulary.json` | `partial_status_words` |
 | Thêm nhãn dòng tổng, số dư tự bỏ khi làm sạch (so cả ô, chữ thường, **giữ dấu**; nhãn không dấu chỉ ghi dạng nhiều từ như "tong cong", vì "tong", "cong" trùng họ Tống, tên Công) | `domains/sales/vocabulary.json` | `summary_row_labels` |
 | Thêm danh xưng bỏ đi khi so tên ("anh", "chú"…) | `domains/sales/vocabulary.json` | `honorifics` |
-| Thêm từ nghiệp vụ bỏ đi khi lấy tên người chuyển từ nội dung chuyển khoản | `domains/sales/vocabulary.json` | `transfer_noise_words` |
+| Thêm từ nghiệp vụ bỏ đi khi lấy tên người chuyển từ nội dung chuyển khoản | `domains/sales/vocabulary.json` | `transfer_noise_words` (từ không thể là tên người); `transfer_noise_phrases` (cụm bỏ trọn cụm, khi từng chữ cũng là họ, tên: "tien hang", "thanh toan") |
 | Thêm chữ viết tắt số tiền ("tr", "k") hay đơn vị ("vnđ") | `domains/sales/vocabulary.json` | `money_units`, `currency_words` |
 | Ngưỡng tự áp dụng ánh xạ, trọng số tên/giá trị, số giá trị mẫu gửi Gemini | `rules/mapping.json` | xem bảng dưới |
 | Bật, tắt, đổi thứ tự các vòng khớp đối soát | `rules/reconciliation.json` | `rounds` |
