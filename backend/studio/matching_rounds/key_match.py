@@ -30,6 +30,7 @@ from studio.reconciliation import (
     _within,
     key_form,
     money_dong,
+    refund_result,
 )
 
 
@@ -111,22 +112,10 @@ def _top_up(
 def _with_refunds(
     a: Row, b: Row, refunds: list[tuple[Row, str]], key: str, config: ReconConfig
 ) -> Result:
-    """Cặp cùng mã kèm các dòng hoàn tiền của mã đó: một kết quả chung, luôn chờ xác nhận.
-
-    Owner chọn (03/12/2026) "ghép kèm, chờ xác nhận": chủ cửa hàng thấy ngay đơn có hoàn
-    tiền và số thực nhận, xác nhận một lần, thay vì thấy dòng hoàn tiền là "Trùng".
-    """
+    """Cặp cùng mã kèm các dòng hoàn tiền của mã đó: một kết quả chung, luôn chờ xác nhận."""
     lefts = [a] + [row for row, side in refunds if side == "A"]
     rights = [b] + [row for row, side in refunds if side == "B"]
-    result = _group_result(lefts, rights, "KEY", config)
-    refunded = sum((row.amount for row, _ in refunds if row.amount is not None), Decimal(0))
-    paid = b.amount if any(side == "B" for _, side in refunds) else a.amount
-    text = f"Có hoàn tiền {money_dong(abs(refunded))} cùng mã {key}"
-    if paid is not None:
-        text += f", thực nhận {money_dong(paid + refunded)}"
-    result.reasons.insert(0, _reason("REFUND", text + "."))
-    result.needs_review = True
-    return result
+    return refund_result(lefts, rights, [row for row, _ in refunds], key, config)
 
 
 def run(left: list[Row], right: list[Row], config: ReconConfig) -> RoundOutcome:
