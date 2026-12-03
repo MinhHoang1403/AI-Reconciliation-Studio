@@ -39,6 +39,7 @@ from studio.value_parsers import (
     detect_number_style,
     is_blank,
     is_cancelled_status,
+    is_summary_label,
     money_vi,
     name_match_key,
     parse_date,
@@ -201,10 +202,21 @@ def build(data: BuildInput) -> BuildOutput:
         if all(is_blank(cell) for cell in cells)
     }
 
+    # 1b. Dòng tổng, dòng số dư mà hệ thống xuất tệp in kèm trong bảng ("Tổng cộng" cuối bảng
+    # đơn, "Số dư đầu kỳ", "Cộng phát sinh" của sao kê): không phải giao dịch, tự bỏ (mức AUTO,
+    # ghi trong tóm tắt). Người dùng chọn "giữ" dòng đó thì tôn trọng.
+    totals = {
+        ref
+        for ref, cells in zip(row_refs, raw_rows, strict=True)
+        if ref not in empty
+        and data.decisions.get(ref) != "KEEP"
+        and any(is_summary_label(cell) for cell in cells)
+    }
+
     # 2. Dòng trùng y hệt: gợi ý bỏ bản lặp (mức SUGGEST); quyết định của người dùng có hiệu lực.
     groups: dict[tuple[str, ...], list[int]] = defaultdict(list)
     for ref, cells in zip(row_refs, raw_rows, strict=True):
-        if ref not in empty:
+        if ref not in empty and ref not in totals:
             groups[tuple((cell or "").strip() for cell in cells)].append(ref)
     for refs in (refs for refs in groups.values() if len(refs) > 1):
         decided = all(ref in data.decisions for ref in refs[1:])
@@ -220,7 +232,11 @@ def build(data: BuildInput) -> BuildOutput:
             )
         )
 
-    excluded = empty | {ref for ref, decision in data.decisions.items() if decision == "EXCLUDE"}
+    excluded = (
+        empty
+        | totals
+        | {ref for ref, decision in data.decisions.items() if decision == "EXCLUDE"}
+    )
     included = [index for index, ref in enumerate(row_refs) if ref not in excluded]
 
     # 3. Đọc từng ô theo cột chuẩn; ghi nhật ký sửa và ô không đọc được.
@@ -355,8 +371,14 @@ def build(data: BuildInput) -> BuildOutput:
         schema["customer_name_key"] = pl.String
     cancelled_count = 0
     if "status" in parsed_values:
+        # Dòng tiền âm (hoàn tiền, điều chỉnh của ví/sàn) là một khoản tiền thật đi kèm đơn, không
+        # phải đơn bị hủy, dù trạng thái ghi "Hoàn tiền": nó vẫn nằm trong đợt quyết toán.
+        row_amounts: list[Any] = parsed_values.get("amount", [None] * len(parsed_values["status"]))
         flags = [
-            value is not None and is_cancelled_status(value) for value in parsed_values["status"]
+            value is not None
+            and is_cancelled_status(value)
+            and not (amount is not None and amount < 0)
+            for value, amount in zip(parsed_values["status"], row_amounts, strict=True)
         ]
         output["is_cancelled"] = flags
         schema["is_cancelled"] = pl.Boolean
@@ -366,6 +388,7 @@ def build(data: BuildInput) -> BuildOutput:
     summary = {
         "fixes": sorted(fixes.values(), key=lambda item: -item["count"]),
         "empty_rows": sorted(empty),
+        "summary_rows": sorted(totals),
         "cancelled_count": cancelled_count,
         "date_orders": [
             {

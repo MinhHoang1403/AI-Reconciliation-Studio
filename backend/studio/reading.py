@@ -183,6 +183,41 @@ def _unique_names(raw_names: list[str | None]) -> list[str]:
     return names
 
 
+def _sub_header(
+    header_values: list[str | None], below: tuple[object, ...]
+) -> list[str | None] | None:
+    """Tên cột ghép khi tiêu đề có hai tầng, hoặc None nếu dòng dưới là dữ liệu.
+
+    Sao kê ngân hàng hay gộp ô "Phát sinh" phía trên hai ô "Nợ", "Có" ở dòng dưới. Sau khi đọc,
+    ô gộp chỉ còn giá trị ở ô đầu, nên dòng dưới được coi là tầng thứ hai khi: mọi ô có giá trị
+    đều là chữ, có ít ô hơn dòng tiêu đề (không phải một dòng dữ liệu đầy đủ), và ít nhất một
+    ô nằm dưới ô tiêu đề trống (phần còn lại của ô gộp). Tên cột ghép theo cách pandas đọc tiêu
+    đề nhiều tầng: tầng trên (kéo sang phải qua các ô trống) rồi tầng dưới, "Phát sinh Nợ".
+    """
+    labels = [None if value is None else str(value).strip() or None for value in below]
+    filled = [label for label in labels if label is not None]
+    header_count = sum(1 for value in header_values if value not in (None, ""))
+    if len(filled) < 2 or len(filled) >= header_count:
+        return None
+    if not all(_looks_like_label(label) for label in filled):
+        return None
+    if not any(
+        label is not None and header_values[position] in (None, "")
+        for position, label in enumerate(labels)
+    ):
+        return None
+    names: list[str | None] = []
+    parent: str | None = None
+    for value, label in zip(header_values, labels, strict=True):
+        if value not in (None, ""):
+            parent = str(value).strip()
+        if label is None:
+            names.append(value)
+        else:
+            names.append(f"{parent} {label}" if parent else label)
+    return names
+
+
 def build_table(raw: RawSheet, header_index: int | None) -> ReadTable:
     """Tách dòng tiêu đề và trả về các dòng dữ liệu kèm số dòng gốc.
 
@@ -198,6 +233,11 @@ def build_table(raw: RawSheet, header_index: int | None) -> ReadTable:
         if header_index is None
         else [None if value is None else str(value) for value in frame.row(header_index)]
     )
+    if header_index is not None and header_index + 1 < frame.height:
+        merged = _sub_header(header_values, frame.row(header_index + 1))
+        if merged is not None:
+            header_values = merged
+            data_start += 1
     data = frame.slice(data_start)
 
     # Bỏ cột không có tên và hoàn toàn trống (thường là cột thừa ở mép bảng).

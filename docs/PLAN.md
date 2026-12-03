@@ -17,13 +17,14 @@ Làm theo **lát cắt dọc**: mỗi giai đoạn kết thúc bằng một ch�
 
 **Đã làm thêm sau Giai đoạn 7** (chi tiết trong [Quyết định](DECISIONS.md)): phiên làm việc tách bạch dữ liệu (`workspaces`); cấu hình nghiệp vụ tách ra `config/` và các vòng khớp tách thành tệp riêng; câu trả lời Assistant qua SSE; siết vòng ghép nhóm theo tổng tiền; tối ưu tốc độ ở 100.000 đơn; bộ dữ liệu thử lớn có đáp án; giữ một image dự phòng khi dựng lại.
 
-**Kiểm gần nhất (03/12/2026):** pytest 215 đạt, E2E 36 đạt (2 bỏ qua có chủ đích), 3/3 container healthy, CI xanh; AI Assistant 10/10 (đo 30/11/2026).
+**Kiểm gần nhất (03/12/2026):** pytest 226 đạt, E2E 36 đạt (2 bỏ qua có chủ đích), 3/3 container healthy, CI xanh; AI Assistant 10/10 (đo 30/11/2026).
 
 ### Việc còn mở (chưa lên kế hoạch, chọn khi phát triển tiếp)
 
 | Việc | Hiện trạng | Ghi chú |
 | --- | --- | --- |
-| Tăng độ phủ của engine trên dữ liệu lạ | Kiểm mù: precision 100%, recall 96,65%; 8 liên kết sót (chỉ ghi tên mà tiền về chậm 2 ngày; mã viết dính như `SO26005360`) nằm ở ngoại lệ, đứng đầu gợi ý ghép tay | Không chỉnh quy tắc theo bộ kiểm mù; cần dữ liệu hoặc nguồn mới để kiểm |
+| Tăng độ phủ của engine trên dữ liệu lạ | Kiểm mù: precision 100%, recall 97,91% (03/12/2026). Bộ thực tế `tests/fixtures/thuc-te/`: 4/5 cặp 100%, đơn ↔ sao kê recall 97,65%; còn sót dòng Nợ hoàn tiền cho đơn đã hủy (đang để ngoài phạm vi) và khoản chỉ ghi tên | Không chỉnh quy tắc theo bộ kiểm mù. Ghép dòng Nợ hoàn tiền cần đổi cả bước kiểm chứng (đang đọc tiền từ cột Có) và quyết định 2026-11-23 |
+| Ánh xạ khi không có Gemini | Trên bộ thực tế, chỉ quy tắc thì vài cột sai ("Số chứng từ" thành mã tham chiếu ngân hàng, "Thời điểm đặt" bỏ trống, sheet sàn nhận là sao kê); có Gemini thì đúng hết | Đo bằng `tools/evaluate_mapping.py` trước khi thêm tên cột thay thế |
 | Tốc độ ở 100.000 đơn | Đối soát cả chuỗi khoảng 65 giây, xuất Excel khoảng 50 giây; ở 10.000 đơn chỉ vài giây | Đo bằng `tools/measure_scale.py` trước và sau khi sửa |
 | Hạn mức Gemini | Gói miễn phí 500 yêu cầu/ngày, làm mới 15:00 giờ Việt Nam | Đổi gói hoặc model cần đo lại bộ 10 câu |
 | Image backend 1,66 GB | Chạy ổn | Có thể làm gọn khi cần |

@@ -33,6 +33,12 @@
     "huy", "da huy", "cancel", "cancelled", "canceled", "hoan tien", "hoan hang", "refund",
     "refunded", "return", "returned", "tra hang"
   ],
+  "partial_status_words": ["mot phan", "partial", "partially"],
+  "summary_row_labels": [
+    "tong", "tong cong", "tong so", "cong", "cong phat sinh", "tong phat sinh",
+    "so du dau ky", "so du cuoi ky", "du dau ky", "du cuoi ky", "total", "grand total",
+    "subtotal", "opening balance", "closing balance"
+  ],
   "transfer_noise_words": [
     "ban", "cho", "chuyen", "ck", "cong", "dich", "doanh", "don", "dung", "ft", "gd", "giao",
     "hang", "ho", "ib", "khoan", "mbvcb", "mua", "ngay", "nhan", "noi", "qua", "san", "so",

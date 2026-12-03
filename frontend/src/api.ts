@@ -62,6 +62,8 @@ export type Cleaning = {
   summary: {
     fixes: CleaningFix[];
     empty_rows: number[];
+    /** Dòng tổng, dòng số dư tự bỏ (bộ sạch dựng trước 03/12/2026 không có). */
+    summary_rows?: number[];
     cancelled_count: number;
     date_orders: {
       field_key: string;

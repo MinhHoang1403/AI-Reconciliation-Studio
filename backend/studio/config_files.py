@@ -102,6 +102,8 @@ class VocabularyFile(_Strict):
     money_units: dict[str, int]
     honorifics: tuple[str, ...]
     cancelled_status_words: tuple[str, ...]
+    partial_status_words: tuple[str, ...]
+    summary_row_labels: tuple[str, ...]
     transfer_noise_words: tuple[str, ...]
     masking_keep_words: tuple[str, ...]
 

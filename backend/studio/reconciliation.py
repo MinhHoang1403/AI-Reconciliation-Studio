@@ -241,41 +241,129 @@ def _day_vi(value: date | None) -> str:
 # ---------------------------------------------------------------- tách mã từ nội dung
 
 
-def learn_code_pattern(values: list[str]) -> str | None:
-    """Mẫu regex của mã, học từ chính các mã bên kia (không cần AI).
+def key_form(value: str) -> str:
+    """Dạng dùng để so một mã: viết hoa, bỏ mọi ký tự không phải chữ hay số.
 
-    Mỗi mã được tách thành các đoạn chữ / số / ký tự khác; lấy "hình dạng" chung của ≥ 90%
-    mã. Đoạn chữ giống hệt nhau ở mọi mã thì giữ nguyên (ví dụ "HD"), khác nhau thì thành
-    [A-Z]{n}; đoạn số thành \\d{n}. Ví dụ HD000123, HD000145 → (?<![A-Z0-9])HD\\d{6}(?![A-Z0-9]).
+    Mã gõ tay trong nội dung chuyển khoản hay mất gạch nối, dấu chấm, khoảng trắng hoặc bị viết
+    thường ("w26120045" chính là W2612-0045). Chuẩn hóa dạng giá trị trước khi so là bước tiền
+    xử lý của bài toán ghép bản ghi (Christen, *Data Matching*, 2012, chương 3).
     """
-    tokenized = [re.findall(r"[A-Z]+|\d+|[^A-Z\d]", value.upper()) for value in values if value]
-    if not tokenized:
-        return None
+    return re.sub(r"[^0-9A-Z]", "", value.upper())
 
-    def shape(tokens: list[str]) -> tuple[tuple[str, int], ...]:
-        return tuple(
-            ("A", len(token)) if token.isalpha() else ("9", len(token)) if token.isdigit()
-            else (token, 1)
-            for token in tokens
-        )
 
-    shapes = Counter(shape(tokens) for tokens in tokenized)
-    common, count = shapes.most_common(1)[0]
-    if count / len(tokenized) < EXTRACT_MIN_PRECISION or len(common) == 0:
-        return None
-    members = [tokens for tokens in tokenized if shape(tokens) == common]
+# Một hình dạng mã phải chiếm ít nhất ngần này phần số mã mới được đưa vào mẫu, và tối đa ngần
+# này hình dạng; tổng các hình dạng được chọn vẫn phải phủ EXTRACT_MIN_PRECISION số mã.
+MIN_SHAPE_SHARE = 0.05
+MAX_SHAPES = 3
+# Ký tự ngăn cách trong mã có thể mất hoặc đổi khi người chuyển gõ tay.
+OPTIONAL_SEPARATOR = r"[^A-Z0-9]?"
+
+
+def _fine_shape(tokens: list[str]) -> tuple[tuple[str, int], ...]:
+    """Hình dạng chi tiết: từng đoạn chữ / số / ký tự ngăn cách."""
+    return tuple(
+        ("A", len(token)) if token.isalpha() else ("9", len(token)) if token.isdigit()
+        else ("-", 1)
+        for token in tokens
+    )
+
+
+def _coarse_shape(value: str) -> tuple[tuple[str, int], ...]:
+    """Hình dạng thô: các cụm chữ-số liền nhau, mỗi cụm là toàn số, toàn chữ hay lẫn lộn.
+    Mã ngẫu nhiên như 261201EJ2HHD có hình dạng chi tiết khác nhau từng mã nhưng cùng hình
+    dạng thô (một cụm lẫn lộn 12 ký tự)."""
+    return tuple(
+        ("9" if run.isdigit() else "A" if run.isalpha() else "X", len(run))
+        for run in re.findall(r"[A-Z0-9]+", value)
+    )
+
+
+def _fine_regex(members: list[list[str]], shape: tuple[tuple[str, int], ...]) -> str:
+    """Mẫu của một nhóm mã cùng hình dạng chi tiết. Đoạn chữ giống hệt nhau ở mọi mã giữ
+    nguyên (ví dụ "HD"), khác nhau thì thành [A-Z]{n}; đoạn số thành \\d{n}; ký tự ngăn
+    cách thành tùy chọn."""
     parts = []
-    for index, (kind, length) in enumerate(common):
+    for index, (kind, length) in enumerate(shape):
         if kind == "A":
             texts = {tokens[index] for tokens in members}
             parts.append(re.escape(next(iter(texts))) if len(texts) == 1 else f"[A-Z]{{{length}}}")
         elif kind == "9":
             parts.append(rf"\d{{{length}}}")
         else:
-            parts.append(re.escape(kind))
-    if all(kind == "9" for kind, _ in common) and sum(length for _, length in common) < 5:
-        return None  # chỉ là số ngắn: dễ trùng với số tiền, ngày trong nội dung
-    return r"(?<![A-Z0-9])" + "".join(parts) + r"(?![A-Z0-9])"
+            parts.append(OPTIONAL_SEPARATOR)
+    return "".join(parts)
+
+
+def _coarse_regex(shape: tuple[tuple[str, int], ...]) -> str:
+    """Mẫu của một nhóm mã cùng hình dạng thô; cụm lẫn lộn phải có cả chữ lẫn số (để không
+    bắt nhầm số tài khoản hay một từ thường trong nội dung)."""
+    parts = []
+    for kind, length in shape:
+        if kind == "9":
+            parts.append(rf"\d{{{length}}}")
+        elif kind == "A":
+            parts.append(f"[A-Z]{{{length}}}")
+        else:
+            parts.append(
+                rf"(?=[0-9]{{0,{length - 1}}}[A-Z])(?=[A-Z]{{0,{length - 1}}}[0-9])"
+                rf"[A-Z0-9]{{{length}}}"
+            )
+    return OPTIONAL_SEPARATOR.join(parts)
+
+
+def learn_code_pattern(values: list[str]) -> str | None:
+    """Mẫu regex của mã, học từ chính các mã bên kia (không cần AI).
+
+    Mỗi mã được tách thành các đoạn chữ / số / ký tự ngăn cách. Nếu ≥ 90% mã cùng một hình
+    dạng thì lấy hình dạng đó, ví dụ HD000123, HD000145 → (?<![A-Z0-9])HD\\d{6}(?![A-Z0-9]).
+    Bảng gộp nhiều kênh có nhiều dạng mã (website W2612-0001, sàn 261201EJ2HHD): khi đó lấy
+    tối đa MAX_SHAPES hình dạng thô, mỗi hình dạng ≥ MIN_SHAPE_SHARE số mã, cùng phủ ≥ 90%
+    số mã, và mẫu là phép "hoặc" của các hình dạng đó. Ký tự ngăn cách trong mã là tùy chọn
+    vì người chuyển hay gõ dính ("W26120001").
+    """
+    texts = [value.upper() for value in values if value]
+    tokenized = [re.findall(r"[A-Z]+|\d+|[^A-Z\d]", text) for text in texts]
+    if not tokenized:
+        return None
+    total = len(tokenized)
+    fine = Counter(_fine_shape(tokens) for tokens in tokenized)
+    common, count = fine.most_common(1)[0]
+    if count / total >= EXTRACT_MIN_PRECISION:
+        if not common or (
+            all(kind == "9" for kind, _ in common) and sum(length for _, length in common) < 5
+        ):
+            return None  # chỉ là số ngắn: dễ trùng với số tiền, ngày trong nội dung
+        members = [tokens for tokens in tokenized if _fine_shape(tokens) == common]
+        alternatives = [_fine_regex(members, common)]
+    else:
+        coarse = Counter(_coarse_shape(text) for text in texts)
+        chosen: list[tuple[tuple[str, int], ...]] = []
+        covered = 0
+        for shape, shape_count in coarse.most_common(MAX_SHAPES):
+            if shape_count / total < MIN_SHAPE_SHARE or not shape:
+                break
+            chosen.append(shape)
+            covered += shape_count
+            if covered / total >= EXTRACT_MIN_PRECISION:
+                break
+        if covered / total < EXTRACT_MIN_PRECISION:
+            return None
+        alternatives = []
+        for shape in chosen:
+            if all(kind == "9" for kind, _ in shape) and sum(length for _, length in shape) < 5:
+                return None
+            group = [tokens for tokens, text in zip(tokenized, texts, strict=True)
+                     if _coarse_shape(text) == shape]
+            details = Counter(_fine_shape(tokens) for tokens in group)
+            detail, detail_count = details.most_common(1)[0]
+            # Nhóm cùng hình dạng chi tiết (W2612-0001…) giữ được phần chữ cố định "W".
+            alternatives.append(
+                _fine_regex([t for t in group if _fine_shape(t) == detail], detail)
+                if detail_count / len(group) >= EXTRACT_MIN_PRECISION
+                else _coarse_regex(shape)
+            )
+    body = alternatives[0] if len(alternatives) == 1 else "(?:" + "|".join(alternatives) + ")"
+    return r"(?<![A-Z0-9])" + body + r"(?![A-Z0-9])"
 
 
 def extract_keys(text: str | None, extract: dict[str, str]) -> list[str]:
@@ -406,8 +494,8 @@ def _fields_of(frame: pl.DataFrame, field_type: str) -> list[str]:
 
 def _key_stats(left: pl.Series, right: pl.Series) -> dict[str, float]:
     """Độ phủ, độ duy nhất và tỷ lệ khớp thử của một cặp cột mã."""
-    left_values = [value for value in left.to_list() if value]
-    right_values = [value for value in right.to_list() if value]
+    left_values = [key_form(str(value)) for value in left.to_list() if value]
+    right_values = [key_form(str(value)) for value in right.to_list() if value]
     right_set = set(right_values)
     matched = sum(value in right_set for value in left_values)
     return {
@@ -441,20 +529,20 @@ def _suggest_extraction(
     for target, kind in targets:
         values = left[target].drop_nulls().to_list()
         if kind == "date":
-            known = {value.isoformat()[:10] for value in values}
+            known = {key_form(value.isoformat()[:10]) for value in values}
             extract = {"source": "description", "kind": "date", "pattern": DATE_IN_TEXT}
         else:
             pattern = learn_code_pattern([str(value) for value in values])
             if pattern is None:
                 continue
-            known = {str(value).upper() for value in values}
+            known = {key_form(str(value)) for value in values}
             extract = {"source": "description", "kind": "code", "pattern": pattern}
         found = hits = 0
         for text in texts:
             keys = extract_keys(text, extract)
             if keys:
                 found += 1
-                hits += any(key in known for key in keys)
+                hits += any(key_form(key) in known for key in keys)
         precision = hits / found if found else 0.0
         evidence.append(
             {"target": target, "kind": kind, "pattern": extract["pattern"], "found": found,
@@ -472,10 +560,10 @@ def _links(rows_left: list[Row], rows_right: list[Row]) -> list[tuple[list[Row],
     by_key: dict[str, list[Row]] = defaultdict(list)
     for row in rows_left:
         for key in row.keys:
-            by_key[key.upper()].append(row)
+            by_key[key_form(key)].append(row)
     links = []
     for row in rows_right:
-        matched = [a for key in row.keys for a in by_key.get(key.upper(), []) if not a.cancelled]
+        matched = [a for key in row.keys for a in by_key.get(key_form(key), []) if not a.cancelled]
         if matched:
             links.append((list({a.ref: a for a in matched}.values()), row))
     return links
@@ -599,7 +687,7 @@ def _suggest_scope(
         return excluded, evidence
     rows = {"LEFT": rows_of(left, config, "A"), "RIGHT": rows_of(right, config, "B")}
     for side, other in (("LEFT", "RIGHT"), ("RIGHT", "LEFT")):
-        other_keys = {key.upper() for row in rows[other] for key in row.keys}
+        other_keys = {key_form(key) for row in rows[other] for key in row.keys}
         for name in SCOPE_FIELDS:
             rates: dict[str, tuple[int, int]] = {}
             for row in rows[side]:
@@ -607,7 +695,7 @@ def _suggest_scope(
                 if value is None:
                     continue
                 total, hits = rates.get(value, (0, 0))
-                hit = any(key.upper() in other_keys for key in row.keys)
+                hit = any(key_form(key) in other_keys for key in row.keys)
                 rates[value] = (total + 1, hits + hit)
             if not rates:
                 continue
