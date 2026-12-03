@@ -35,7 +35,7 @@ flowchart LR
 | PostgreSQL | PostgreSQL | Thông tin bộ dữ liệu, ánh xạ, issue, kết quả đối soát, hội thoại |
 | Volume tệp | Tệp gốc + Parquet | Tệp tải lên giữ nguyên; bảng đã đọc và bảng sạch lưu dạng Parquet (định dạng bảng cột, nén tốt, đọc nhanh) |
 | Gemini | `gemini-3.5-flash-lite` qua SDK `google-genai` | Gợi ý ánh xạ, gợi ý xử lý lỗi, Assistant gọi công cụ, viết nhận xét báo cáo |
-| Langfuse | Bộ Langfuse tự host **đã có sẵn trên Docker của máy** | Theo dõi từng câu chat: các bước gọi, độ trễ, token, lỗi |
+| Langfuse | Bộ Langfuse tự host **dùng chung cho các dự án trên máy** (`C:\Langfuse`, ngoài repo, cổng 127.0.0.1:3000) | Theo dõi từng câu chat: các bước gọi, độ trễ, token, lỗi |
 
 **Docker: 3 container** (frontend, backend, postgres), cổng duy nhất là `127.0.0.1` cho frontend. Với demo khoảng 100.000 dòng, các bước xử lý chạy nền ngay trong backend kèm bảng trạng thái job; chưa cần container Worker riêng ([R5](../RULES.md)). Khi đo thấy nghẽn thì mới tách. Mỗi lần dựng lại (`tools/start.ps1`), image đang chạy được giữ một bản nhãn `:fallback` để quay về khi bản mới lỗi; bản dự phòng cũ hơn bị dọn.
 

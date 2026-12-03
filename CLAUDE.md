@@ -25,7 +25,7 @@ Lỗi cài sẵn cho bước làm sạch: `tests/fixtures/sales/loi-cai-san.csv`
 
 **Cấu hình nghiệp vụ** nằm ở `config/` (xem `config/README.md`): cột chuẩn, tên cột thay thế, loại bảng, từ điển (`domains/sales/`), ngưỡng ánh xạ và đối soát, bật/tắt/đổi thứ tự các vòng khớp (`rules/`), prompt (`prompts/*.md`) và khuôn JSON trả lời của Gemini (`schemas/`). Code Python chỉ đọc (`backend/studio/config_files.py`, kiểm bằng pydantic, sai thì backend không khởi động và báo đúng tệp, đúng khóa). Thư mục được gắn chỉ đọc vào container; sửa xong `docker compose restart backend`. Không viết lại hằng số nghiệp vụ trong `.py`. Mỗi vòng khớp là một tệp trong `backend/studio/matching_rounds/`. Nhật ký từng lần gọi Gemini xem trên Langfuse (và bảng `ai_calls`).
 
-Đo độ chính xác ánh xạ: `uv run --locked python tools/evaluate_mapping.py` (chỉ quy tắc, miễn phí); thêm `--with-ai` để gọi Gemini thật (tốn phí, cần nạp khóa từ `.env` vào biến môi trường). Langfuse tự host ở <http://127.0.0.1:3000> (bộ container `langfuse` riêng); khóa trong `.env`.
+Đo độ chính xác ánh xạ: `uv run --locked python tools/evaluate_mapping.py` (chỉ quy tắc, miễn phí); thêm `--with-ai` để gọi Gemini thật (tốn phí, cần nạp khóa từ `.env` vào biến môi trường). Langfuse tự host ở <http://127.0.0.1:3000> là bộ **dùng chung cho mọi dự án** trên máy, đặt ngoài repo ở `C:\Langfuse` (hướng dẫn trong `C:\Langfuse\README.md`; bộ container `langfuse`); khóa API của project nằm trong `.env` của dự án. Máy ảo Docker (WSL) được 10 GB RAM qua `C:\Users\admin\.wslconfig`: mức mặc định 50% RAM từng làm Docker treo khi mọi bộ container cùng tự bật.
 
 Bộ dữ liệu thử lớn cho Owner (7.000–10.000 đơn, có đáp án): `uv run --locked python tools/make_test_sets.py` → `du-lieu-thu/` (Git bỏ qua).
 
