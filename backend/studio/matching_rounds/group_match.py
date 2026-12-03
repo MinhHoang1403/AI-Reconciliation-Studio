@@ -31,6 +31,7 @@ from studio.reconciliation import (
     _group_result,
     _name_score,
     _reason,
+    key_form,
     money_dong,
 )
 
@@ -43,7 +44,7 @@ def evidence(a: Row, b: Row, config: ReconConfig) -> bool | None:
     Mã được xét trước tên: hai dòng cùng mã là cùng chứng từ dù tên ghi khác.
     """
     if a.keys and b.keys:
-        return bool({key.upper() for key in a.keys} & {key.upper() for key in b.keys})
+        return bool({key_form(key) for key in a.keys} & {key_form(key) for key in b.keys})
     if a.name and b.name:
         return _name_score(a.name, b.name, config.name_right is not None) >= GROUP_MIN_NAME_SCORE
     return None

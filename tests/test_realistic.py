@@ -1,0 +1,289 @@
+"""Kiểm trên bộ dữ liệu "thực tế" (tests/fixtures/thuc-te/, sinh bởi
+tools/make_realistic_fixtures.py).
+
+Bộ này mô phỏng tệp xuất thật: bảng đơn gộp hai kênh (website W2612-0001, sàn 2612DD…), mã gõ
+tay trong nội dung chuyển khoản (viết thường, mất gạch nối), tiêu đề hai tầng "Phát sinh Nợ/Có",
+dòng "Tổng cộng", "Số dư đầu kỳ", hoàn tiền một phần qua ví và sàn. Mỗi lỗi tìm được khi chạy bộ
+này trên app thật có một bài kiểm ở đây; bài cuối đo cả chuỗi so với đáp án. Không gọi AI.
+"""
+
+import csv
+from collections import defaultdict
+from datetime import date
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+import polars as pl
+from conftest import ROOT
+from fastapi.testclient import TestClient
+
+from studio import main
+from studio.matching_rounds import key_match
+from studio.reading import RawSheet, build_table
+from studio.reconciliation import ReconConfig, Row, extract_keys, key_form, learn_code_pattern
+from studio.value_parsers import is_cancelled_status, is_summary_label
+
+client = TestClient(main.app)
+REALISTIC = ROOT / "tests" / "fixtures" / "thuc-te"
+FILES = ["don-hang.xlsx", "giao-dich-vi.csv", "doi-soat-san.xlsx", "sao-ke.xlsx"]
+PAIRED_KINDS = ("MATCHED", "MANY_TO_ONE", "ONE_TO_MANY", "AMOUNT_MISMATCH")
+# Ánh xạ người dùng xác nhận (đúng như Gemini gợi ý trên app thật ngày 03/12/2026). Chỉ có quy
+# tắc (không AI) thì vài cột còn sai, ví dụ "Số chứng từ" thành mã tham chiếu ngân hàng; bài này
+# kiểm engine nên đặt ánh xạ như người dùng bấm xác nhận.
+MAPPING: dict[str, dict[str, str | None]] = {
+    "don-hang.xlsx": {
+        "STT": None, "Số chứng từ": "order_id", "Thời điểm đặt": "order_date",
+        "Khách hàng": "customer_name", "Điện thoại": "customer_phone", "Kênh bán": None,
+        "Hình thức TT": "payment_method", "Tổng thanh toán": "amount", "Trạng thái": "status",
+    },
+    "giao-dich-vi.csv": {
+        "Mã giao dịch": "payment_id", "Mã đơn hàng": "order_id",
+        "Thời gian thanh toán": "transaction_date", "Số tiền": "amount", "Phí giao dịch": "fee",
+        "Tiền thực nhận": "net_amount", "Mã quyết toán": "payment_batch", "Loại GD": "status",
+    },
+    "doi-soat-san.xlsx#Chi tiết đơn": {
+        "Mã đơn hàng": "order_id", "Ngày hoàn thành": "order_date",
+        "Doanh thu sản phẩm": "amount", "Phí cố định": "fee", "Phí dịch vụ": None,
+        "Phí thanh toán": None, "Tổng tiền được thanh toán": "net_amount",
+        "Mã phiên thanh toán": "payment_batch",
+    },
+    "sao-ke.xlsx": {
+        "Ngày GD": "transaction_date", "Số bút toán": "bank_ref", "Diễn giải": "description",
+        "Phát sinh Nợ": "debit", "Phát sinh Có": "credit", "Số dư": "balance",
+    },
+}
+
+
+# ---------------------------------------------------------------- từng lỗi
+
+
+def test_key_form_ignores_case_and_separators() -> None:
+    assert key_form("w2612-0045") == key_form("W26120045") == "W26120045"
+    assert key_form(" HD.000123 ") == "HD000123"
+
+
+def test_code_pattern_covers_an_orders_table_with_two_channels() -> None:
+    """70% mã website, 30% mã sàn ngẫu nhiên: không hình dạng nào đủ 90% nhưng hai hình dạng
+    cùng phủ đủ, nên vẫn học được mẫu (trước đây trả None, cặp đơn ↔ sao kê không chạy)."""
+    web = [f"W2612-{n:04d}" for n in range(1, 71)]
+    shop = [f"2612{chr(65 + n % 26)}{n % 10}X{chr(70 + n % 9)}{n % 7}Q{n % 3}H" for n in range(30)]
+    pattern = learn_code_pattern(web + shop)
+    assert pattern is not None
+    extract = {"source": "description", "kind": "code", "pattern": pattern}
+    assert [key_form(k) for k in extract_keys("MBVCB.123.ck w26120045 ng van a", extract)] == [
+        "W26120045"
+    ]
+    assert [key_form(k) for k in extract_keys(f"CK {shop[3]} TT", extract)] == [key_form(shop[3])]
+    # Số tài khoản, số tiền và từ thường không bị tách nhầm thành mã.
+    assert extract_keys("CHUYEN TIEN 0123456789012 500000 THANH TOAN", extract) == []
+
+
+def test_single_shape_pattern_is_unchanged() -> None:
+    pattern = learn_code_pattern([f"HD{n:06d}" for n in range(1, 50)])
+    assert pattern == r"(?<![A-Z0-9])HD\d{6}(?![A-Z0-9])"
+
+
+def test_partial_refund_status_is_not_a_cancelled_order() -> None:
+    assert is_cancelled_status("Đã hủy")
+    assert is_cancelled_status("Hoàn tiền")
+    assert not is_cancelled_status("Hoàn tiền một phần")
+    assert not is_cancelled_status("Partially refunded")
+
+
+def test_summary_labels_match_whole_cells_only() -> None:
+    for label in ("Tổng cộng", "TỔNG CỘNG:", "Số dư đầu kỳ", "Cộng phát sinh", "Grand total"):
+        assert is_summary_label(label), label
+    for text in ("Thanh toán tổng đơn", "CK tong tien hang", None, ""):
+        assert not is_summary_label(text), text
+
+
+def test_two_level_header_is_merged_into_column_names() -> None:
+    """Ô "Phát sinh" gộp trên hai ô "Nợ", "Có": tên cột ghép, dữ liệu bắt đầu sau tầng hai,
+    số dòng gốc vẫn đúng."""
+    frame = pl.DataFrame(
+        [
+            ["Ngày", "Nội dung", "Phát sinh", None, "Số dư"],
+            [None, None, "Nợ", "Có", None],
+            ["01/12/2026", "CK W2612-0001", None, "500.000", "1.500.000"],
+        ],
+        schema=[f"c{i}" for i in range(5)],
+        orient="row",
+    )
+    table = build_table(RawSheet(name="Sao kê", frame=frame, first_row=5), 0)
+    assert table.column_names == ["Ngày", "Nội dung", "Phát sinh Nợ", "Phát sinh Có", "Số dư"]
+    assert table.header_row == 5
+    assert table.frame["__row_ref"].to_list() == [7]
+
+
+def test_full_data_row_below_header_is_not_a_second_header() -> None:
+    frame = pl.DataFrame(
+        [["Mã đơn", "Khách hàng", "Kênh"], ["W2612-0001", "Nguyễn Văn A", "Website"]],
+        schema=["a", "b", "c"],
+        orient="row",
+    )
+    table = build_table(RawSheet(name=None, frame=frame), 0)
+    assert table.column_names == ["Mã đơn", "Khách hàng", "Kênh"]
+    assert table.frame.height == 1
+
+
+def _row(ref: int, key: str, amount: int) -> Row:
+    return Row(
+        ref=ref, keys=[key], amount=Decimal(amount), day=date(2026, 12, 1), name=None,
+        cancelled=False, category={},
+    )
+
+
+def test_refund_row_is_grouped_with_its_order_and_waits_for_review() -> None:
+    """Owner chọn "ghép kèm, chờ xác nhận": dòng hoàn tiền âm cùng mã không còn là "Trùng"."""
+    config = ReconConfig(key_left="order_id", key_right="order_id", amount_left="amount",
+                         amount_right="amount")
+    outcome = key_match.run(
+        [_row(10, "W2612-0007", 500_000)],
+        [_row(3, "w26120007", 500_000), _row(9, "W2612-0007", -150_000)],
+        config,
+    )
+    assert len(outcome.results) == 1
+    result = outcome.results[0]
+    assert (result.left_refs, result.right_refs) == ([10], [3, 9])
+    assert result.kind == "AMOUNT_MISMATCH" and result.needs_review
+    assert result.reasons[0]["code"] == "REFUND"
+    assert "150.000" in result.reasons[0]["text"] and "350.000" in result.reasons[0]["text"]
+
+
+def test_same_sign_extra_row_is_still_a_duplicate() -> None:
+    config = ReconConfig(key_left="order_id", key_right="order_id", amount_left="amount",
+                         amount_right="amount")
+    outcome = key_match.run(
+        [_row(10, "HD1", 500_000)], [_row(3, "HD1", 500_000), _row(4, "HD1", 500_000)], config
+    )
+    assert sorted(result.kind for result in outcome.results) == ["DUPLICATE", "MATCHED"]
+
+
+def test_underpayment_and_top_up_with_the_same_code_are_grouped() -> None:
+    """Khách chuyển thiếu rồi "CK BO SUNG" cùng mã: hai lần chuyển cộng lại bằng đúng tiền đơn
+    thì ghép nhóm, không còn "lệch tiền" cộng một dòng "Trùng"."""
+    config = ReconConfig(key_left="order_id", key_right="order_id", amount_left="amount",
+                         amount_right="amount")
+    outcome = key_match.run(
+        [_row(5, "W2612-0001", 487_000)],
+        [_row(20, "W2612-0001", 467_000), _row(27, "W2612-0001 ", 20_000)],
+        config,
+    )
+    assert [(r.kind, r.left_refs, r.right_refs) for r in outcome.results] == [
+        ("ONE_TO_MANY", [5], [20, 27])
+    ]
+    assert not outcome.results[0].needs_review
+    # Cộng lại vẫn không đủ thì giữ như cũ: lệch tiền và dòng trùng mã để người dùng xem.
+    outcome = key_match.run(
+        [_row(5, "W2612-0001", 487_000)],
+        [_row(20, "W2612-0001", 467_000), _row(27, "W2612-0001", 10_000)],
+        config,
+    )
+    assert sorted(r.kind for r in outcome.results) == ["AMOUNT_MISMATCH", "DUPLICATE"]
+
+
+# ---------------------------------------------------------------- cả chuỗi so với đáp án
+
+
+def _all_results(run_id: str, headers: dict[str, str]) -> list[dict[str, Any]]:
+    items: dict[str, dict[str, Any]] = {}
+    for group in ("todo", "explained", "resolved", "matched", "pending", "out_of_scope"):
+        offset = 0
+        while True:
+            page = client.get(
+                f"/api/recon/runs/{run_id}/results",
+                params={"group": group, "offset": offset, "limit": 200},
+                headers=headers,
+            ).json()
+            items |= {item["id"]: item for item in page["items"]}
+            offset += 200
+            if offset >= page["total"]:
+                break
+    return list(items.values())
+
+
+def _answer_key(folder: Path) -> dict[tuple[str, str], set[tuple[int, int]]]:
+    truth: dict[tuple[str, str], set[tuple[int, int]]] = defaultdict(set)
+    with (folder / "dap-an.csv").open(encoding="utf-8") as handle:
+        for row in csv.DictReader(handle):
+            truth[(row["left_file"], row["right_file"])].add(
+                (int(row["left_row"]), int(row["right_row"]))
+            )
+    return truth
+
+
+def test_realistic_chain_matches_the_answer_key() -> None:
+    workspace = client.post("/api/workspaces", json={"name": "Bộ thực tế"}).json()
+    headers = {"X-Workspace-Id": workspace["id"]}
+    file_of: dict[str, str] = {}  # nhãn bảng → khóa tệp trong đáp án
+    try:
+        for name in FILES:
+            reply = client.post(
+                "/api/datasets", files={"file": (name, (REALISTIC / name).read_bytes())},
+                headers=headers,
+            )
+            assert reply.status_code in (200, 201, 202), reply.text
+            dataset = client.get(
+                f"/api/datasets/{reply.json()['dataset']['id']}", headers=headers
+            ).json()
+            for table in dataset["tables"]:
+                if table["status"] == "READY":
+                    key = name + (f"#{table['sheet_name']}" if name == "doi-soat-san.xlsx" else "")
+                    file_of[table["id"]] = key
+        for table_id, key in file_of.items():
+            wanted = MAPPING.get(key)
+            if wanted is None:
+                continue  # sheet "Tổng quan" của sàn: không phải bảng giao dịch
+            mapping = client.get(f"/api/tables/{table_id}/mapping", headers=headers).json()
+            assert {c["column_name"] for c in mapping["columns"]} == set(wanted), key
+            for column in mapping["columns"]:
+                field = wanted[column["column_name"]]
+                if column.get("field_key") != field or column.get("status") != "CONFIRMED":
+                    reply = client.put(
+                        f"/api/tables/{table_id}/mapping/columns/{column['position']}",
+                        json={"field_key": field}, headers=headers,
+                    )
+                    assert reply.status_code == 200, reply.text
+
+        # Dòng tổng, số dư tự bỏ; không còn câu hỏi "thiếu trường" cho chúng.
+        for table_id, key in file_of.items():
+            cleaning = client.get(f"/api/tables/{table_id}/cleaning", headers=headers).json()
+            if key in ("don-hang.xlsx", "sao-ke.xlsx"):
+                assert cleaning["summary"]["summary_rows"], key
+
+        period = client.get("/api/recon/periods", headers=headers).json()[0]
+        reply = client.post(
+            "/api/recon/chains", json={"table_ids": [t["id"] for t in period["tables"]]},
+            headers=headers,
+        )
+        assert reply.status_code == 202, reply.text
+        chain = client.get(f"/api/recon/chains/{reply.json()['id']}", headers=headers).json()
+        assert chain["status"] == "READY", chain
+
+        truth = _answer_key(REALISTIC)
+        seen: set[tuple[str, str]] = set()
+        for run in chain["runs"]:
+            detail = client.get(f"/api/recon/runs/{run['id']}", headers=headers).json()
+            pair = (file_of[detail["left"]["id"]], file_of[detail["right"]["id"]])
+            seen.add(pair)
+            assert detail["verification"]["passed"], (pair, detail["verification"])
+            linked: set[tuple[int, int]] = set()
+            for item in _all_results(run["id"], headers):
+                if item["kind"] in PAIRED_KINDS:
+                    linked |= {
+                        (a["row_ref"], b["row_ref"])
+                        for a in item["left"] if not a.get("carried")
+                        for b in item["right"]
+                    }
+            real = truth.get(pair, set())
+            correct = linked & real
+            precision = len(correct) / max(len(linked), 1)
+            recall = len(correct) / max(len(real), 1)
+            print(f"\n{pair[0]} ↔ {pair[1]}: precision {precision:.2%}, recall {recall:.2%}")
+            assert precision >= 0.99, (pair, sorted(linked - real)[:10])
+            assert recall >= 0.95, (pair, sorted(real - linked)[:10])
+        # Cặp đơn ↔ sao kê (khách chuyển khoản thẳng) phải được chạy.
+        assert set(truth) <= seen, sorted(set(truth) - seen)
+    finally:
+        client.delete(f"/api/workspaces/{workspace['id']}")

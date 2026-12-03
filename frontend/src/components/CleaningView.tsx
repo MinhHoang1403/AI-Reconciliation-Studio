@@ -97,6 +97,7 @@ export function CleaningView({ tableId, cleanStatus, onChanged }: Props) {
   const suggests = open.filter((issue) => issue.level === "SUGGEST");
   const resolved = cleaning.issues.filter((issue) => issue.status === "RESOLVED");
   const summary = cleaning.summary;
+  const totalRows = summary?.summary_rows ?? [];
 
   return (
     <div className="cleaning">
@@ -177,7 +178,7 @@ export function CleaningView({ tableId, cleanStatus, onChanged }: Props) {
         </section>
       )}
 
-      {summary && (summary.fixes.length > 0 || summary.empty_rows.length > 0) && (
+      {summary && (summary.fixes.length > 0 || summary.empty_rows.length > 0 || totalRows.length > 0) && (
         <section className="cleaning__group" aria-labelledby="auto-title">
           <h3 id="auto-title" className="cleaning__title cleaning__title--auto">
             <Wand2 aria-hidden="true" size={18} /> Hệ thống đã tự sửa
@@ -187,6 +188,24 @@ export function CleaningView({ tableId, cleanStatus, onChanged }: Props) {
               <li>
                 <span className="fixes__what">Bỏ {summary.empty_rows.length} dòng trống hoàn toàn</span>
                 <span className="fixes__examples">dòng gốc {summary.empty_rows.slice(0, 5).join(", ")}</span>
+              </li>
+            )}
+            {totalRows.length > 0 && (
+              <li>
+                <span className="fixes__what">
+                  Bỏ {totalRows.length} dòng tổng cộng, số dư (không phải giao dịch)
+                </span>
+                <span className="fixes__examples">
+                  dòng gốc {totalRows.slice(0, 5).join(", ")}
+                  <button
+                    className="button button--quiet"
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void run(() => decideRows(tableId, totalRows, "KEEP"))}
+                  >
+                    Giữ lại
+                  </button>
+                </span>
               </li>
             )}
             {summary.fixes.map((fix) => (

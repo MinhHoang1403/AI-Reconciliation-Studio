@@ -231,12 +231,28 @@ def name_match_key(name: str) -> str:
 
 # Từ cho biết đơn đã hủy hoặc hoàn tiền (so sau khi bỏ dấu).
 CANCELLED_WORDS = _WORDS.cancelled_status_words
+# Từ cho biết việc hủy/hoàn chỉ một phần: đơn vẫn có hiệu lực, vẫn phải có tiền về (như Shopify
+# phân biệt "refunded" với "partially_refunded" ở trạng thái thanh toán của đơn).
+PARTIAL_WORDS = _WORDS.partial_status_words
+# Nhãn của dòng tổng, dòng số dư trong tệp xuất (so cả ô, sau khi bỏ dấu).
+SUMMARY_LABELS = frozenset(_WORDS.summary_row_labels)
 
 
 def is_cancelled_status(status: str) -> bool:
-    """So theo từ trọn vẹn: "huy" khớp "Đã hủy" nhưng không khớp "Chuyển khoản", "Khuyến mãi"."""
+    """So theo từ trọn vẹn: "huy" khớp "Đã hủy" nhưng không khớp "Chuyển khoản", "Khuyến mãi".
+    "Hoàn tiền một phần" không phải đơn hủy."""
     padded = f" {name_match_key(status)} "
+    if any(f" {word} " in padded for word in PARTIAL_WORDS):
+        return False
     return any(f" {word} " in padded for word in CANCELLED_WORDS)
+
+
+def is_summary_label(cell: str | None) -> bool:
+    """Ô là nhãn của dòng tổng hoặc dòng số dư ("Tổng cộng", "Số dư đầu kỳ", "Cộng phát sinh"…).
+    So cả ô chứ không tìm trong ô, để nội dung như "Thanh toán tổng đơn" không bị nhầm."""
+    if cell is None:
+        return False
+    return name_match_key(cell.strip().rstrip(":")) in SUMMARY_LABELS
 
 
 def money_vi(value: Decimal | None, unit: str = "") -> str:

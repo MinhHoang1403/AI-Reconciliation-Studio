@@ -11,13 +11,15 @@ Trả lời và báo cáo cho Owner bằng tiếng Việt.
 
 ## Trạng thái (03/12/2026)
 
-Giai đoạn 0–7 đã xong (khung; đọc dữ liệu; ánh xạ cột có Gemini, Langfuse; chuẩn hóa, làm sạch; đối soát 1:1, kiểm chứng, ngoại lệ, nhật ký kiểm toán; tách mã, khớp nhóm, ca mơ hồ, chuỗi ba bên, chờ tiền về; AI Assistant; báo cáo KPI, biểu đồ, XLSX/CSV, nhận xét AI có kiểm số). Việc làm thêm sau đó và **việc còn mở** ở `docs/PLAN.md`. Kiểm gần nhất 03/12/2026: pytest 215, E2E 36 đạt (2 bỏ qua có chủ đích), 3/3 healthy; AI Assistant 10/10 (30/11/2026). Khóa Gemini gói miễn phí giới hạn 500 yêu cầu/ngày (mỗi lượt đo 10 câu khoảng 50 yêu cầu, chưa kể các lần gợi ý ánh xạ khi tải tệp mẫu), làm mới lúc nửa đêm giờ Thái Bình Dương, tức **15:00 giờ Việt Nam**. Đo lại Assistant: `uv run --locked python tools/evaluate_assistant.py` (10 câu, tốn phí, app phải đang chạy; mốc ≥ 9/10).
+Giai đoạn 0–7 đã xong (khung; đọc dữ liệu; ánh xạ cột có Gemini, Langfuse; chuẩn hóa, làm sạch; đối soát 1:1, kiểm chứng, ngoại lệ, nhật ký kiểm toán; tách mã, khớp nhóm, ca mơ hồ, chuỗi ba bên, chờ tiền về; AI Assistant; báo cáo KPI, biểu đồ, XLSX/CSV, nhận xét AI có kiểm số). Việc làm thêm sau đó và **việc còn mở** ở `docs/PLAN.md`. Kiểm gần nhất 03/12/2026: pytest 226, E2E 36 đạt (2 bỏ qua có chủ đích), 3/3 healthy; AI Assistant 10/10 (30/11/2026). Khóa Gemini gói miễn phí giới hạn 500 yêu cầu/ngày (mỗi lượt đo 10 câu khoảng 50 yêu cầu, chưa kể các lần gợi ý ánh xạ khi tải tệp mẫu), làm mới lúc nửa đêm giờ Thái Bình Dương, tức **15:00 giờ Việt Nam**. Đo lại Assistant: `uv run --locked python tools/evaluate_assistant.py` (10 câu, tốn phí, app phải đang chạy; mốc ≥ 9/10).
 
 **Phiên làm việc** (27/11/2026): mọi API dữ liệu làm việc trong phiên gửi kèm header `X-Workspace-Id` (không gửi thì dùng phiên tạo sớm nhất, nên công cụ dòng lệnh dùng "Phiên làm việc 1"). Các bài E2E tải tệp (`data`, `recon`, `chain`) chạy trong một phiên trống riêng tạo bởi `frontend/e2e/fresh-workspace.ts` và xóa khi xong; bài mới cần dữ liệu riêng thì import `test` từ tệp này. Dữ liệu mới phải gắn `workspace_id`; danh sách mới phải lọc theo `workspaces.current_id`; đối tượng mở theo mã đi qua `workspaces.owned`.
 
 Đáp án đối soát nằm trong `tests/fixtures/sales/dap-an.csv`: 4 quan hệ × 2 kỳ (kỳ 2 có hậu tố ` (kỳ 2)`); `tests/test_reconciliation.py` (cặp 1:1) và `tests/test_phase5.py` (chuỗi, nhóm, mơ hồ, chờ tiền về) đo trên đó. Tệp kỳ 2 có hậu tố `-ky-2`.
 
-Bộ **kiểm mù** đối soát (`tests/fixtures/blind/`, sinh bằng `tools/make_blind_fixtures.py`, đo ở `tests/test_blind.py`): thiết kế độc lập với bộ mẫu; **không chỉnh quy tắc engine theo bộ này**. Lần đo đầu: precision 100%, recall 96,65%.
+Bộ **kiểm mù** đối soát (`tests/fixtures/blind/`, sinh bằng `tools/make_blind_fixtures.py`, đo ở `tests/test_blind.py`): thiết kế độc lập với bộ mẫu; **không chỉnh quy tắc engine theo bộ này**. Lần đo đầu: precision 100%, recall 96,65%; sau bản sửa 03/12/2026 (chuẩn hóa mã, không chỉnh theo bộ này): recall 97,91%.
+
+Bộ **thực tế** (`tests/fixtures/thuc-te/`, sinh bằng `uv run --locked python tools/make_realistic_fixtures.py`, đáp án `dap-an.csv`, đo ở `tests/test_realistic.py`): tệp xuất kiểu thật (bảng đơn hai kênh, ví Windows-1258, đối soát sàn theo phiên, sao kê tiêu đề hai tầng, dòng tổng, hoàn tiền, chuyển bù).
 
 Lỗi cài sẵn cho bước làm sạch: `tests/fixtures/sales/loi-cai-san.csv` (dòng 222–230 của tệp đơn hàng cửa hàng). E2E gọi Gemini thật nên mỗi bài trong `data.spec.ts` được tối đa 120 giây.
 
