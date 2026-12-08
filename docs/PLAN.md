@@ -17,7 +17,7 @@ Làm theo **lát cắt dọc**: mỗi giai đoạn kết thúc bằng một ch�
 
 **Đã làm thêm sau Giai đoạn 7** (chi tiết trong [Quyết định](DECISIONS.md)): phiên làm việc tách bạch dữ liệu (`workspaces`); cấu hình nghiệp vụ tách ra `config/` và các vòng khớp tách thành tệp riêng; câu trả lời Assistant qua SSE; siết vòng ghép nhóm theo tổng tiền; tối ưu tốc độ ở 100.000 đơn; bộ dữ liệu thử lớn có đáp án; giữ một image dự phòng khi dựng lại.
 
-**Kiểm gần nhất (03/12/2026):** pytest 228 đạt, E2E 36 đạt (2 bỏ qua có chủ đích), 3/3 container healthy, CI xanh; AI Assistant 10/10 (đo 30/11/2026).
+**Kiểm gần nhất (03/12/2026):** pytest 230 đạt, E2E 36 đạt (2 bỏ qua có chủ đích), 3/3 container healthy, CI xanh; AI Assistant 10/10 (đo 30/11/2026).
 
 ### Việc còn mở (chưa lên kế hoạch, chọn khi phát triển tiếp)
 

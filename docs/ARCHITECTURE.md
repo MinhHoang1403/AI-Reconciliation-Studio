@@ -73,7 +73,7 @@ Cách làm theo mô hình **lọc ứng viên → xếp hạng lại** của Mag
 2. **Theo giá trị:** khớp mẫu định dạng (mã, ngày, tiền, điện thoại), độ duy nhất.
 3. **Gemini xếp hạng lại:** chỉ gửi tên cột, kiểu quan sát và tối đa 5 giá trị mẫu; Gemini trả JSON đúng schema định sẵn (structured output) ([Gemini structured output][gemini-structured]). Nghiên cứu của Parciak và cộng sự cho thấy LLM ánh xạ kém đi khi bị thiếu **hoặc thừa** ngữ cảnh, nên chỉ gửi vừa đủ ([Schema matching with LLMs][parciak]).
 
-Điểm cao và không có ứng viên cạnh tranh thì tự áp dụng; còn lại vào danh sách xác nhận. Ánh xạ đã xác nhận được **ghi nhớ** theo cấu trúc tệp; lần sau tải tệp cùng cấu trúc thì tự áp dụng. Không có khóa Gemini thì hai lớp đầu vẫn chạy.
+Điểm cao và không có ứng viên cạnh tranh thì tự áp dụng; còn lại vào danh sách xác nhận. Ánh xạ đã xác nhận được **ghi nhớ** trong phiên làm việc: tệp cùng cấu trúc thì tự áp dụng cả bảng; tệp khác cấu trúc thì từng cột có tên đã xác nhận trước (cùng một nghĩa ở mọi tệp) được tự áp dụng, cột còn lại mới qua quy tắc và Gemini; mọi cột đều đã biết thì không gọi Gemini. Tên cột từng được xác nhận theo hai nghĩa (ví dụ "Ngày") không tự áp dụng. Không có khóa Gemini thì hai lớp đầu vẫn chạy.
 
 ### 4.3 Chuẩn hóa
 

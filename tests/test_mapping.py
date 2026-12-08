@@ -9,12 +9,12 @@ from conftest import FIXTURES
 from evaluate_mapping import evaluate, sample_cases, unseen_cases
 from fastapi.testclient import TestClient
 
-from studio import gemini_client, main, mapping_service
+from studio import database, gemini_client, main, mapping_service
 from studio.config import settings
 from studio.gemini_client import AiReply, AiUnavailable
 from studio.mapping_rules import normalize_name, score_columns
 from studio.masking import mask_sample
-from studio.models import DatasetTable
+from studio.models import DatasetTable, MappingMemory
 from studio.profiling import TableProfile, profile_table
 from studio.reading import ROW_REF
 
@@ -202,6 +202,97 @@ def test_confirmed_mapping_is_remembered_for_same_structure(
     assert reused["ai_state"] == "MEMORY" and len(calls) == 2
     assert reused["columns"][6]["field_key"] == "description"
     assert {column["status"] for column in reused["columns"]} == {"CONFIRMED"}
+
+
+def _upload_csv(api: TestClient, name: str, text: str) -> dict[str, Any]:
+    reply = api.post("/api/datasets", files={"file": (name, text.encode("utf-8"))})
+    assert reply.status_code in (200, 201, 202), reply.text
+    table: dict[str, Any] = api.get(f"/api/datasets/{reply.json()['dataset']['id']}").json()[
+        "tables"
+    ][0]
+    mapping: dict[str, Any] = api.get(f"/api/tables/{table['id']}/mapping").json()
+    return mapping
+
+
+def test_confirmed_column_is_learned_for_files_with_another_structure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Cột người dùng đã xác nhận ở một tệp được tự áp dụng ở tệp khác cấu trúc (cùng phiên)."""
+    calls: list[str] = []
+
+    def fake_ai(**kwargs: Any) -> AiReply:
+        calls.append(kwargs["purpose"])
+        raise AiUnavailable("FAILED", "giả lập")
+
+    monkeypatch.setattr(mapping_service, "generate_json", fake_ai)
+    workspace = client.post("/api/workspaces", json={"name": "Học ánh xạ từng cột"}).json()
+    api = TestClient(main.app, headers={"X-Workspace-Id": workspace["id"]})
+    try:
+        first = _upload_csv(
+            api,
+            "phieu-thu.csv",
+            "Số phiếu thu,Người nộp,Số tiền,Ngày lập\n"
+            + "".join(f"PT{n:04d},Khách {n},{n * 1000},0{n}/12/2026\n" for n in range(1, 8)),
+        )
+        table_id = first["table_id"]
+        assert first["columns"][0]["field_key"] != "order_id"  # quy tắc chưa biết tên cột này
+        api.put(f"/api/tables/{table_id}/mapping/columns/0", json={"field_key": "order_id"})
+        assert api.post(f"/api/tables/{table_id}/mapping/confirm").json()["pending_count"] == 0
+
+        # Tệp khác cấu trúc (thêm cột Ghi chú, bỏ Người nộp): "Số phiếu thu" tự là mã đơn.
+        second = _upload_csv(
+            api,
+            "phieu-thu-thang-sau.csv",
+            "Ghi chú,Số tiền,Số phiếu thu\n"
+            + "".join(f"lần {n},{n * 1000},PT{n:04d}\n" for n in range(1, 8)),
+        )
+        by_name = {column["column_name"]: column for column in second["columns"]}
+        learned = by_name["Số phiếu thu"]
+        assert (learned["field_key"], learned["status"], learned["source"]) == (
+            "order_id", "CONFIRMED", "MEMORY"
+        )
+        assert [c for c in second["columns"] if c["field_key"] == "order_id"] == [learned]
+        assert by_name["Ghi chú"]["source"] != "MEMORY"  # cột lạ vẫn đi qua quy tắc, AI
+        calls_before = len(calls)
+
+        # Mọi cột đều đã biết nghĩa: dùng lại, không hỏi Gemini.
+        monkeypatch.setattr(gemini_client, "gemini_configured", lambda: True)
+        third = _upload_csv(
+            api,
+            "phieu-thu-rut-gon.csv",
+            "Số phiếu thu,Số tiền\n" + "".join(f"PT{n:04d},{n * 1000}\n" for n in range(1, 8)),
+        )
+        assert third["ai_state"] == "MEMORY" and len(calls) == calls_before
+        assert {column["source"] for column in third["columns"]} == {"MEMORY"}
+    finally:
+        client.delete(f"/api/workspaces/{workspace['id']}")
+
+
+def test_column_name_confirmed_with_two_meanings_is_not_learned() -> None:
+    """"Ngày" là ngày đặt đơn ở bảng đơn, ngày giao dịch ở sao kê: không tự chọn nghĩa nào."""
+    workspace = client.post("/api/workspaces", json={"name": "Tên cột hai nghĩa"}).json()
+    workspace_id = __import__("uuid").UUID(workspace["id"])
+    try:
+        with database.SessionFactory() as session:
+            for signature, mapping in (
+                ("a", {"Ngày": "order_date", "Mã ĐH": "order_id"}),
+                ("b", {"NGAY": "transaction_date", "Diễn giải": "description", "STT": None}),
+            ):
+                session.add(
+                    MappingMemory(workspace_id=workspace_id, signature=signature, mapping=mapping)
+                )
+            session.commit()
+            learned = mapping_service.learned_columns(session, workspace_id)
+        assert "ngay" not in learned
+        assert learned[normalize_name("Mã ĐH")] == "order_id"
+        assert learned[normalize_name("STT")] is None
+        # Hai cột của cùng một bảng trỏ một cột chuẩn: bỏ cả hai, để người dùng chọn.
+        known = mapping_service.known_columns(
+            ["Mã ĐH", "MA DH", "Diễn giải"], learned
+        )
+        assert known == {"Diễn giải": "description"}
+    finally:
+        client.delete(f"/api/workspaces/{workspace['id']}")
 
 
 def test_choosing_a_field_taken_by_another_column_moves_it() -> None:

@@ -2,6 +2,8 @@
 
 Luồng (docs/ARCHITECTURE.md mục 4.2):
 1. Bảng cùng cấu trúc đã được xác nhận trước đây → dùng lại ánh xạ đã nhớ, không gọi AI.
+   Khác cấu trúc: cột nào có tên đã được xác nhận ở tệp khác (cùng một nghĩa) thì dùng lại
+   nghĩa đó; mọi cột đều đã biết thì cũng không gọi AI.
 2. Quy tắc chấm điểm mọi cặp (cột, cột chuẩn) → 3 ứng viên mỗi cột.
 3. Gemini nhận gói đã che (tên cột, thống kê, mẫu đã che, ứng viên) và trả JSON đúng khuôn.
 4. Gộp điểm, gán tối ưu (mỗi cột chuẩn tối đa một cột) bằng thuật toán phân công
@@ -18,6 +20,7 @@ from typing import Any
 import numpy as np
 from pydantic import BaseModel, ValidationError
 from scipy.optimize import linear_sum_assignment
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from studio import config_files, database
@@ -83,6 +86,36 @@ def structure_signature(column_names: list[str]) -> str:
     """Chữ ký cấu trúc: băm tập tên cột đã chuẩn hóa (không phụ thuộc thứ tự cột)."""
     normalized = sorted(normalize_name(name) for name in column_names)
     return hashlib.sha256(json.dumps(normalized, ensure_ascii=False).encode()).hexdigest()
+
+
+def learned_columns(session: Session, workspace_id: uuid.UUID) -> dict[str, str | None]:
+    """Nghĩa đã học theo từng tên cột (tên chuẩn hóa → mã cột chuẩn, None = không ánh xạ), rút
+    từ mọi ánh xạ người dùng đã xác nhận trong phiên.
+
+    Một tên cột từng được xác nhận theo hai nghĩa ở hai tệp (ví dụ "Ngày" là ngày đặt đơn ở bảng
+    đơn hàng, ngày giao dịch ở sao kê) thì không học: để quy tắc và AI đoán theo tệp mới.
+    """
+    meanings: dict[str, set[str | None]] = {}
+    records = session.scalars(
+        select(MappingMemory.mapping).where(MappingMemory.workspace_id == workspace_id)
+    )
+    for mapping in records:
+        for name, field in mapping.items():
+            meanings.setdefault(normalize_name(name), set()).add(
+                field if field in FIELDS_BY_KEY else None
+            )
+    return {name: next(iter(found)) for name, found in meanings.items() if len(found) == 1}
+
+
+def known_columns(names: list[str], learned: dict[str, str | None]) -> dict[str, str | None]:
+    """Cột của bảng mới đã biết nghĩa. Hai cột trong cùng bảng cùng trỏ một cột chuẩn thì bỏ cả
+    hai (mỗi cột chuẩn chỉ một cột), để người dùng chọn."""
+    known = {
+        name: learned[normalize_name(name)] for name in names if normalize_name(name) in learned
+    }
+    fields = [field for field in known.values() if field is not None]
+    repeated = {field for field in fields if fields.count(field) > 1}
+    return {name: field for name, field in known.items() if field not in repeated}
 
 
 def build_ai_payload(
@@ -159,13 +192,26 @@ def resolve_table_kind(guess: str | None, fields: set[str]) -> str:
 
 
 def decide(
-    scores: dict[str, dict[str, float]], ai: dict[str, AiChoice] | None, column_names: list[str]
+    scores: dict[str, dict[str, float]],
+    ai: dict[str, AiChoice] | None,
+    column_names: list[str],
+    known: dict[str, str | None] | None = None,
 ) -> list[dict[str, Any]]:
-    """Gộp điểm, gán tối ưu và phân tầng cho từng cột."""
+    """Gộp điểm, gán tối ưu và phân tầng cho từng cột.
+
+    `known`: cột đã biết nghĩa từ các tệp người dùng xác nhận trước (learned_columns); giữ
+    nguyên nghĩa đó, các cột còn lại chỉ được chọn trong số cột chuẩn chưa ai dùng.
+    """
+    known = known or {}
     field_keys = [field.key for field in SALES_FIELDS]
+    taken = {field for field in known.values() if field is not None}
     combined = np.zeros((len(column_names), len(field_keys)))
     for row, name in enumerate(column_names):
+        if name in known:
+            continue  # hàng toàn 0: phép gán không cần tới, nghĩa đã có
         for col, key in enumerate(field_keys):
+            if key in taken:
+                continue  # cột chuẩn đã thuộc một cột đã biết
             rule = scores[name][key]
             if ai is None:
                 combined[row, col] = rule
@@ -180,6 +226,9 @@ def decide(
 
     decisions: list[dict[str, Any]] = []
     for row, name in enumerate(column_names):
+        if name in known:
+            decisions.append(_known_decision(row, name, known[name], scores[name]))
+            continue
         rule_rank = top_candidates(scores[name])
         rule_top = rule_rank[0]
         assigned_col = assigned.get(row)
@@ -233,6 +282,24 @@ def decide(
             }
         )
     return decisions
+
+
+def _known_decision(
+    position: int, name: str, field: str | None, scores: dict[str, float]
+) -> dict[str, Any]:
+    meaning = FIELDS_BY_KEY[field].label if field else "không dùng cho đối soát"
+    return {
+        "position": position,
+        "column_name": name,
+        "field_key": field,
+        "confidence": 1.0,
+        "status": "CONFIRMED",
+        "source": "MEMORY",
+        "reason": f"Bạn đã xác nhận cột “{name}” là “{meaning}” ở tệp trước; dùng lại.",
+        "candidates": [
+            {"field": item.field, "score": round(item.score, 2)} for item in top_candidates(scores)
+        ],
+    }
 
 
 def _is_blank_name_column(row: dict[str, float]) -> bool:
@@ -319,6 +386,19 @@ def _suggest_mapping(table_id: uuid.UUID, use_memory: bool) -> None:
             return
 
         scores = score_columns(profile)
+        known = (
+            known_columns(names, learned_columns(session, workspace_id)) if use_memory else {}
+        )
+        if len(known) == len(names):
+            # Mọi cột đều đã biết nghĩa từ tệp trước: không cần hỏi Gemini.
+            decisions = decide(scores, None, names, known)
+            _save(session, table, decisions)
+            fields = {item["field_key"] for item in decisions if item["field_key"]}
+            table.table_kind = resolve_table_kind(None, fields)
+            table.mapping_ai_state, table.mapping_ai_message = "MEMORY", None
+            table.mapping_status = "READY"
+            session.commit()
+            return
         payload = build_ai_payload(table, profile, scores)
         table_id_value = table.id
         session.commit()  # không giữ giao dịch DB trong lúc chờ Gemini
@@ -346,7 +426,7 @@ def _suggest_mapping(table_id: uuid.UUID, use_memory: bool) -> None:
             "Câu trả lời của Gemini sai khuôn; đã dùng gợi ý theo quy tắc.",
         )
 
-    decisions = decide(scores, ai_choices, names)
+    decisions = decide(scores, ai_choices, names, known)
     with database.SessionFactory() as session:
         table = session.get(DatasetTable, table_id_value)
         if table is None:

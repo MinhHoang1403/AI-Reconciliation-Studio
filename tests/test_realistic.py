@@ -3,8 +3,9 @@ tools/make_realistic_fixtures.py).
 
 Bộ này mô phỏng tệp xuất thật: bảng đơn gộp hai kênh (website W2612-0001, sàn 2612DD…), mã gõ
 tay trong nội dung chuyển khoản (viết thường, mất gạch nối), tiêu đề hai tầng "Phát sinh Nợ/Có",
-dòng "Tổng cộng", "Số dư đầu kỳ", hoàn tiền qua ví, sàn và sao kê (để người dùng tự quyết). Mỗi lỗi tìm được khi chạy bộ
-này trên app thật có một bài kiểm ở đây; bài cuối đo cả chuỗi so với đáp án. Không gọi AI.
+dòng "Tổng cộng", "Số dư đầu kỳ", hoàn tiền qua ví, sàn và sao kê (để người dùng tự quyết). Mỗi
+lỗi tìm được khi chạy bộ này trên app thật có một bài kiểm ở đây; bài cuối đo cả chuỗi so với
+đáp án. Không gọi AI.
 """
 
 import csv
@@ -222,9 +223,10 @@ def _all_results(run_id: str, headers: dict[str, str]) -> list[dict[str, Any]]:
     return list(items.values())
 
 
-def _answer_key(
-    folder: Path,
-) -> tuple[dict[tuple[str, str], set[tuple[int, int]]], dict[tuple[str, str], set[tuple[int, int]]]]:
+Links = dict[tuple[str, str], set[tuple[int, int]]]
+
+
+def _answer_key(folder: Path) -> tuple[Links, Links]:
     """(mọi liên kết thật, liên kết engine phải tự ghép), theo cặp tệp.
 
     Precision đo trên mọi liên kết thật. Recall bỏ các khoản demo cố ý để người dùng tự quyết
@@ -240,8 +242,8 @@ def _answer_key(
     paid_parts: dict[tuple[str, str, str], int] = defaultdict(int)
     for row in links:
         paid_parts[(row["left_file"], row["left_row"], row["right_file"])] += 1
-    truth: dict[tuple[str, str], set[tuple[int, int]]] = defaultdict(set)
-    automatic: dict[tuple[str, str], set[tuple[int, int]]] = defaultdict(set)
+    truth: Links = defaultdict(set)
+    automatic: Links = defaultdict(set)
     for row in links:
         pair = (row["left_file"], row["right_file"])
         link = (int(row["left_row"]), int(row["right_row"]))
