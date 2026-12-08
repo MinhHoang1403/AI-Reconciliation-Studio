@@ -1440,3 +1440,16 @@ h3 { font-size: 16px; font-weight: 600; line-height: 1.35; }
   .workspaces__create, .workspaces__list-panel { padding: 20px; }
   .workspaces__item { grid-template-columns: 1fr; gap: 10px; }
 }
+
+/* Chọn cột dùng để ghép (ColumnChoicePicker): hai ô chọn cạnh nhau, xuống dòng khi hẹp. */
+.column-choice { display: flex; flex-wrap: wrap; gap: 12px 24px; border: 0; padding: 0; margin: 0; min-width: 0; }
+.column-choice legend { font-size: 14px; font-weight: 600; color: var(--ink-soft); margin-bottom: 6px; }
+.column-choice label { display: grid; gap: 6px; flex: 1 1 260px; min-width: 0; font-size: 14px; font-weight: 500; color: var(--ink-soft); }
+.column-choice select {
+  width: 100%; min-height: 40px; padding: 0 12px; border: 1px solid var(--line); border-radius: var(--radius-small);
+  font: inherit; color: var(--ink); background: var(--surface); text-overflow: ellipsis;
+}
+.column-choice select:focus-visible { border-color: var(--primary); }
+.column-choice:disabled select { opacity: 0.6; }
+.column-choice__hint { flex-basis: 100%; font-size: 13px; color: var(--ink-soft); }
+.pair-columns { margin-bottom: 4px; }

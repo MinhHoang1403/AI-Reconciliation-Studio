@@ -147,6 +147,36 @@ class ReconConfig:
         return cls(**values)
 
 
+KEY_MODES = ("AUTO", "COLUMNS", "EXTRACT", "NONE")
+
+
+@dataclass
+class ColumnChoice:
+    """Cột người dùng chọn cho một cặp bảng, thay lựa chọn tự động khi hệ thống đoán sai.
+
+    key: AUTO (tự chọn), COLUMNS (ghép theo cặp cột mã key_left ↔ key_right), EXTRACT (tách mã
+    từ nội dung chuyển khoản của bảng đối chiếu), NONE (không dùng mã: số tiền, ngày, tên).
+    amount_left/amount_right: cặp cột tiền; None là tự chọn. Các trường còn lại (ngày, phạm vi,
+    khung chờ tiền về) vẫn tự suy theo cột đã chọn.
+    """
+
+    key: str = "AUTO"
+    key_left: str | None = None
+    key_right: str | None = None
+    amount_left: str | None = None
+    amount_right: str | None = None
+
+    def to_json(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_json(cls, data: dict[str, Any]) -> "ColumnChoice":
+        return cls(**{name: data[name] for name in cls.__dataclass_fields__ if name in data})
+
+    def is_auto(self) -> bool:
+        return self.key == "AUTO" and not self.amount_left and not self.amount_right
+
+
 @dataclass
 class Row:
     ref: int  # số dòng gốc; dòng chờ mang sang từ kỳ trước có số âm (xem Side.carried)
@@ -617,7 +647,9 @@ def _links(rows_left: list[Row], rows_right: list[Row]) -> list[tuple[list[Row],
     return links
 
 
-def suggest_config(left: pl.DataFrame, right: pl.DataFrame) -> tuple[ReconConfig, dict[str, Any]]:
+def suggest_config(
+    left: pl.DataFrame, right: pl.DataFrame, choice: ColumnChoice | None = None
+) -> tuple[ReconConfig, dict[str, Any]]:
     """Tự chọn trường đối soát từ dữ liệu hai bên (ARCHITECTURE 5.1).
 
     Khóa: cặp cột mã chấm theo tỷ lệ khớp thử (60%), độ phủ (20%), độ duy nhất (20%); nếu
@@ -625,7 +657,12 @@ def suggest_config(left: pl.DataFrame, right: pl.DataFrame) -> tuple[ReconConfig
     Tiền: cặp cột có tỷ lệ "tổng tiền các dòng A của khóa = tiền dòng B" cao nhất.
     Ngày: cặp cột có độ lệch ngày trung vị nhỏ nhất trên các dòng đã nối được.
     Trả về cấu hình và bằng chứng (các con số đã dùng để chọn) cho giao diện.
+
+    `choice`: cột người dùng đã chọn (cách ghép theo mã, cột tiền) thay cho lựa chọn tự động;
+    bằng chứng của mọi ứng viên vẫn được tính để giao diện hiện tỷ lệ khớp từng lựa chọn.
+    Cột đã chọn không còn trong bảng (ví dụ đổi ánh xạ) thì báo lỗi để người dùng chọn lại.
     """
+    choice = choice or ColumnChoice()
     evidence: dict[str, Any] = {"keys": [], "amounts": [], "dates": [], "extract": []}
     best_key: tuple[float, str, str] | None = None
     best_rate = 0.0
@@ -639,17 +676,36 @@ def suggest_config(left: pl.DataFrame, right: pl.DataFrame) -> tuple[ReconConfig
             ):
                 best_key = (score, left_candidate, right_candidate)
                 best_rate = stats["match_rate"]
+    if choice.key == "COLUMNS":
+        chosen = next(
+            (item for item in evidence["keys"]
+             if item["left"] == choice.key_left and item["right"] == choice.key_right),
+            None,
+        )
+        if chosen is None:
+            raise ValueError("Cột mã đã chọn không còn trong bảng; hãy chọn lại cột đối soát.")
+        best_key, best_rate = (0.0, chosen["left"], chosen["right"]), chosen["match_rate"]
+    elif choice.key in ("EXTRACT", "NONE"):
+        best_key, best_rate = None, 0.0
     config = ReconConfig(
         key_left=best_key[1] if best_key else None,
         key_right=best_key[2] if best_key else None,
         amount_left="",
         amount_right="",
     )
-    if best_rate < _KEYS.extract_codes_below_rate:  # không có mã chung đủ tốt: tách từ nội dung
+    # Không có mã chung đủ tốt (hoặc người dùng chọn tách mã): tách mã từ nội dung.
+    if choice.key == "EXTRACT" or (
+        choice.key == "AUTO" and best_rate < _KEYS.extract_codes_below_rate
+    ):
         extraction, evidence["extract"] = _suggest_extraction(left, right)
         if extraction is not None:
             config.key_left, config.key_right = extraction[0], None
             config.extract = extraction[1]
+        elif choice.key == "EXTRACT":
+            raise ValueError(
+                "Không tách được mã từ nội dung chuyển khoản của bảng đối chiếu; hãy chọn cách "
+                "ghép khác."
+            )
     if config.key_left:
         values = left[config.key_left].drop_nulls()
         # Mã đợt, ngày dùng chung cho nhiều dòng A → ghép nhóm theo tổng tiền.
@@ -700,6 +756,12 @@ def suggest_config(left: pl.DataFrame, right: pl.DataFrame) -> tuple[ReconConfig
         if (rate, a == b) > (best_amount[0], best_amount[1][0] == best_amount[1][1]):
             best_amount = (rate, (a, b))
     config.amount_left, config.amount_right = best_amount[1]
+    if choice.amount_left or choice.amount_right:
+        wanted = (choice.amount_left, choice.amount_right)
+        pair = next((item for item in amount_pairs if item == wanted), None)
+        if pair is None:
+            raise ValueError("Cột tiền đã chọn không còn trong bảng; hãy chọn lại cột đối soát.")
+        config.amount_left, config.amount_right = pair
     if config.amount_right == "credit" and "debit" in right.columns:
         config.outflow_right = "debit"
 

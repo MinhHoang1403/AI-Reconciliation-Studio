@@ -9,8 +9,11 @@ import {
   getRun,
   listRuns,
   previewRecon,
+  saveColumnChoice,
   startChain,
   startRun,
+  type ColumnChoice,
+  type ColumnOptions,
   type ReconChain,
   type ReconConfig,
   type ReconPeriod,
@@ -19,6 +22,7 @@ import {
   type ScopeOption,
 } from "../api";
 import { ChainView } from "../components/ChainView";
+import { ColumnChoiceFields } from "../components/ColumnChoicePicker";
 import { ReconRunView, type Rerun } from "../components/ReconRunView";
 import { formatCount } from "../format";
 import { linkTo } from "../navigation";
@@ -293,6 +297,9 @@ type SetupProps = {
 
 function ReconSetup({ tables, pair, hasRun, busy, onPair, onStarted }: SetupProps) {
   const [config, setConfig] = useState<ReconConfig | null>(null);
+  const [columns, setColumns] = useState<ColumnOptions | null>(null);
+  const [choice, setChoice] = useState<ColumnChoice | null>(null);
+  const [saving, setSaving] = useState(false);
   const [tolerance, setTolerance] = useState("0");
   const [windowDays, setWindowDays] = useState(3);
   const [excluded, setExcluded] = useState<ReconConfig["excluded"]>({});
@@ -307,6 +314,8 @@ function ReconSetup({ tables, pair, hasRun, busy, onPair, onStarted }: SetupProp
     previewRecon({ left_table_id: pair.left, right_table_id: pair.right })
       .then((data) => {
         setConfig(data.config);
+        setColumns(data.columns);
+        setChoice(data.choice);
         setTolerance(String(Number(data.config.tolerance)));
         setWindowDays(data.config.date_window_days);
         setExcluded(data.config.excluded);
@@ -314,6 +323,23 @@ function ReconSetup({ tables, pair, hasRun, busy, onPair, onStarted }: SetupProp
       })
       .catch((reason: unknown) => setError(message(reason, "Không gợi ý được cấu hình.")));
   }, [pair.left, pair.right]);
+
+  // Đổi cột dùng để ghép: lưu cho cặp bảng, cấu hình (và phạm vi suy theo cột mới) cập nhật ngay.
+  async function saveColumns(next: ColumnChoice) {
+    setSaving(true);
+    try {
+      const data = await saveColumnChoice({ ...body, ...next });
+      setConfig(data.config);
+      setColumns(data.columns);
+      setChoice(data.choice);
+      setExcluded(data.config.excluded);
+      setError(null);
+    } catch (reason) {
+      setError(message(reason, "Không dùng được lựa chọn này."));
+    } finally {
+      setSaving(false);
+    }
+  }
 
   const isExcluded = (option: ScopeOption) => excluded[option.side]?.[option.field]?.includes(option.value) ?? false;
   const toggleScope = (option: ScopeOption) => {
@@ -391,7 +417,7 @@ function ReconSetup({ tables, pair, hasRun, busy, onPair, onStarted }: SetupProp
         <button
           className="button button--primary recon-setup__run"
           type="button"
-          disabled={starting || busy || pair.left === pair.right || config === null}
+          disabled={starting || busy || saving || pair.left === pair.right || config === null}
           onClick={() => void start()}
         >
           <Play aria-hidden="true" size={17} strokeWidth={2} />
@@ -425,6 +451,9 @@ function ReconSetup({ tables, pair, hasRun, busy, onPair, onStarted }: SetupProp
                 <li key={line}>{line}</li>
               ))}
             </ul>
+            {columns && (
+              <ColumnChoiceFields options={columns} choice={choice} busy={saving} onSave={(next) => void saveColumns(next)} />
+            )}
             <div className="recon-config__fields">
               <label>
                 <span>Sai số tiền cho phép (đồng)</span>

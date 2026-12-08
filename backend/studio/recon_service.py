@@ -33,10 +33,12 @@ from studio.models import (
     ReconChain,
     ReconChoice,
     ReconRun,
+    ReconSetting,
 )
 from studio.reading import ROW_REF
 from studio.recon_verification import verify
 from studio.reconciliation import (
+    ColumnChoice,
     ReconConfig,
     Result,
     Side,
@@ -203,14 +205,28 @@ def detect_periods(tables: list[DatasetTable]) -> list[dict[str, Any]]:
     return periods
 
 
+def column_choice(
+    session: Session, left_id: uuid.UUID, right_id: uuid.UUID
+) -> ColumnChoice | None:
+    """Cột người dùng đã chọn cho cặp bảng (None: để hệ thống tự chọn)."""
+    setting = session.get(ReconSetting, (left_id, right_id))
+    return ColumnChoice.from_json(setting.choice) if setting else None
+
+
 def preview(
-    left: DatasetTable, right: DatasetTable, session: Session | None = None
+    left: DatasetTable,
+    right: DatasetTable,
+    session: Session | None = None,
+    choice: ColumnChoice | None = None,
 ) -> tuple[ReconConfig, dict[str, Any]]:
     """Cấu hình gợi ý cho một cặp bảng.
 
     Có `session` thì bên A gồm cả các dòng chờ tiền về từ kỳ trước: chúng cũng được ghép ở
-    kỳ này, nên phải được tính khi tự học mẫu mã (ví dụ sao kê kỳ 2 có mã đơn kỳ 1 về muộn).
+    kỳ này, nên phải được tính khi tự học mẫu mã (ví dụ sao kê kỳ 2 có mã đơn kỳ 1 về muộn);
+    không truyền `choice` thì dùng cột người dùng đã lưu cho cặp (column_choice).
     """
+    if choice is None and session is not None:
+        choice = column_choice(session, left.id, right.id)
     left_version, right_version = latest_version(left), latest_version(right)
     if left_version is None or right_version is None:
         raise ValueError("Bảng chưa có bộ dữ liệu sạch.")
@@ -223,7 +239,7 @@ def preview(
                 pl.Series(ROW_REF, [-(index + 1) for index in range(extra.height)])
             )
             left_frame = pl.concat([left_frame, extra], how="diagonal_relaxed")
-    return suggest_config(left_frame, clean_frame(right_version))
+    return suggest_config(left_frame, clean_frame(right_version), choice)
 
 
 def reconcilable(config: ReconConfig, evidence: dict[str, Any]) -> bool:
@@ -627,7 +643,10 @@ def chain_pairs(session: Session, tables: list[DatasetTable]) -> list[ChainPair]
                 config, evidence = preview(left, right, session)
             except ValueError:
                 continue
-            if reconcilable(config, evidence):
+            # Người dùng đã tự chọn cách ghép cho cặp này (cột mã, tách mã, hay không dùng mã):
+            # họ đã khẳng định hai bảng đối chiếu được với nhau, nên cặp thuộc chuỗi.
+            chosen = column_choice(session, left.id, right.id)
+            if reconcilable(config, evidence) or (chosen is not None and chosen.key != "AUTO"):
                 pairs.append(ChainPair(left, right, config))
     return sorted(
         pairs,

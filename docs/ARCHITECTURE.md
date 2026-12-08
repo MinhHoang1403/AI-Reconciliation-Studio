@@ -115,6 +115,8 @@ Từ các cột chuẩn có ở cả hai bộ, engine chấm điểm theo: độ
 
 Gemini diễn giải cấu hình bằng lời và gợi ý chỉnh; người dùng xác nhận.
 
+**Người dùng chọn lại cột.** Hệ thống đoán sai thì người dùng đổi cách ghép theo mã (một cặp cột mã, tách mã từ nội dung chuyển khoản, hoặc không dùng mã) và cặp cột tiền; mỗi lựa chọn hiện kèm con số đã đo (tỷ lệ mã có ở bảng kia, tỷ lệ số tiền bằng nhau). Lựa chọn lưu theo cặp bảng (`recon_settings`) và dùng ở mọi lần chạy sau, kể cả chuỗi (cặp có lựa chọn luôn thuộc chuỗi); các trường khác (ngày, phạm vi, khung chờ tiền về) vẫn tự suy theo cột đã chọn. Lựa chọn không dùng được (cột không còn, không tách được mã) bị từ chối, không lưu.
+
 **Tách mã từ nội dung chuyển khoản:** sao kê ngân hàng Việt Nam thường không có cột mã đơn; mã nằm trong nội dung (ví dụ `CK DH12345 NGUYEN VAN A`). Các dịch vụ trong nước như SePay, Casso cũng tách mã bằng mẫu regex từ nội dung ([SePay][sepay], [Casso][casso]). Engine dùng mẫu regex do người dùng xác nhận (Gemini có thể gợi ý mẫu từ vài dòng ví dụ).
 
 ### 5.2 Các vòng khớp
@@ -198,6 +200,7 @@ Gemini có **gọi công cụ** (function calling): model không tự chạy hà
 | `ai_calls` | Nhật ký mỗi lần gọi AI: mục đích, kết quả, mã lỗi (ví dụ `CLIENT_429`, `SERVER_503`), token, thời gian (không lưu nội dung) **(đã có)** |
 | `recon_runs`, `match_results` | Kỳ, cấu hình, phiên bản bộ sạch đã dùng, trạng thái, kết quả kiểm chứng, các dòng chờ mang từ kỳ trước; từng kết quả kèm loại, điểm, lý do, các dòng, số tiền, trạng thái ngoại lệ, ghi chú **(đã có)** |
 | `recon_chains`, `recon_choices` | Một lần đối soát cả chuỗi của một kỳ (các bảng, kỳ, trạng thái, nhận xét AI của báo cáo; các lần chạy trỏ về chuỗi); lựa chọn của người dùng (chọn ca mơ hồ, ghép tay: `MATCH`; gỡ ghép: `UNMATCH`), áp dụng ở mọi lần chạy sau **(đã có)** |
+| `recon_settings` | Cột đối soát người dùng chọn cho một cặp bảng (cách ghép theo mã, cặp cột tiền), dùng ở mọi lần chạy sau **(đã có)** |
 | `audit_log` | Nhật ký kiểm toán: mọi thay đổi của người dùng (ai, lúc nào, đối tượng, trước/sau) **(đã có)** |
 | `chat_threads`, `chat_messages` | Hội thoại; mỗi câu trả lời của Assistant lưu các bước (công cụ, tham số, trạng thái), thẻ xác nhận và nút dẫn trang **(đã có)** |
 

@@ -25,9 +25,10 @@ from studio.models import (
     ReconChain,
     ReconChoice,
     ReconRun,
+    ReconSetting,
 )
 from studio.reading import ROW_REF
-from studio.reconciliation import KINDS, ReconConfig
+from studio.reconciliation import KINDS, ColumnChoice, ReconConfig
 from studio.sales_fields import FIELDS_BY_KEY, TABLE_KIND_LABELS
 
 router = APIRouter(prefix="/api")
@@ -144,6 +145,18 @@ DETAIL_FIELDS = ("customer_name", "payment_method", "status", "description", "pa
 class PairChoice(BaseModel):
     left_table_id: uuid.UUID
     right_table_id: uuid.UUID
+
+
+class ColumnChoiceRequest(PairChoice):
+    """Cột đối soát người dùng chọn cho cặp bảng (xem reconciliation.ColumnChoice)."""
+
+    key: Literal["AUTO", "COLUMNS", "EXTRACT", "NONE"] = "AUTO"  # reconciliation.KEY_MODES
+    key_left: str | None = Field(default=None, max_length=40)
+    key_right: str | None = Field(default=None, max_length=40)
+    amount_left: str | None = Field(default=None, max_length=40)
+    amount_right: str | None = Field(default=None, max_length=40)
+    # Đang xem chuỗi này: lưu xong thì chạy lại cả chuỗi để kết quả theo cột mới.
+    chain_id: uuid.UUID | None = None
 
 
 class RunRequest(PairChoice):
@@ -477,14 +490,47 @@ def recon_tables(session: SessionDep) -> dict[str, Any]:
     }
 
 
-@router.post("/recon/preview")
-def preview(choice: PairChoice, session: SessionDep) -> dict[str, Any]:
-    """Cấu hình đối soát gợi ý cho một cặp bảng (chưa chạy)."""
-    if choice.left_table_id == choice.right_table_id:
-        raise fail(422, "SAME_TABLE", "Hãy chọn hai bảng khác nhau.")
-    left, right = _table(session, choice.left_table_id), _table(session, choice.right_table_id)
+def column_options(
+    config: ReconConfig, evidence: dict[str, Any], right: DatasetTable
+) -> dict[str, Any]:
+    """Các lựa chọn cột cho người dùng, kèm con số đã đo: cặp cột mã (tỷ lệ mã có ở bảng kia),
+    tách mã từ nội dung (khi bảng đối chiếu có cột nội dung), cặp cột tiền (tỷ lệ số tiền
+    bằng nhau trên các dòng cùng mã)."""
+    return {
+        "keys": [
+            {
+                "left": item["left"],
+                "right": item["right"],
+                "label": f"{_field_label(item['left'])} ↔ {_field_label(item['right'])}",
+                "match_rate": item["match_rate"],
+            }
+            for item in sorted(evidence["keys"], key=lambda item: -item["match_rate"])
+        ],
+        "can_extract": any(mapping.field_key == "description" for mapping in right.mappings),
+        "amounts": [
+            {
+                "left": item["left"],
+                "right": item["right"],
+                "label": f"{_field_label(item['left'])} ↔ {_field_label(item['right'])}",
+                "equal_rate": item["equal_rate"],
+            }
+            for item in sorted(evidence["amounts"], key=lambda item: -item["equal_rate"])
+        ],
+        "current": {
+            "key": "EXTRACT" if config.extract else "COLUMNS" if config.key_left else "NONE",
+            "key_left": config.key_left,
+            "key_right": config.key_right,
+            "amount_left": config.amount_left,
+            "amount_right": config.amount_right,
+        },
+    }
+
+
+def _preview_view(
+    session: Session, left: DatasetTable, right: DatasetTable, choice: ColumnChoice | None
+) -> dict[str, Any]:
     try:
-        config, evidence = recon_service.preview(left, right)
+        config, evidence = recon_service.preview(left, right, choice=choice)
     except ValueError as error:
         raise fail(422, "CANNOT_RECONCILE", str(error)) from error
     return {
@@ -493,7 +539,80 @@ def preview(choice: PairChoice, session: SessionDep) -> dict[str, Any]:
         "config": config_view(
             config, evidence, (audit.table_label(left), audit.table_label(right))
         ),
+        "columns": column_options(config, evidence, right),
+        # Lựa chọn đã lưu của người dùng (None: hệ thống tự chọn).
+        "choice": choice.to_json() if choice else None,
     }
+
+
+@router.post("/recon/preview")
+def preview(choice: PairChoice, session: SessionDep) -> dict[str, Any]:
+    """Cấu hình đối soát cho một cặp bảng (chưa chạy), theo cột người dùng đã chọn nếu có."""
+    if choice.left_table_id == choice.right_table_id:
+        raise fail(422, "SAME_TABLE", "Hãy chọn hai bảng khác nhau.")
+    left, right = _table(session, choice.left_table_id), _table(session, choice.right_table_id)
+    stored = recon_service.column_choice(session, left.id, right.id)
+    return _preview_view(session, left, right, stored)
+
+
+@router.put("/recon/settings")
+def save_column_choice(
+    request: ColumnChoiceRequest, session: SessionDep, background: BackgroundTasks
+) -> dict[str, Any]:
+    """Lưu cột đối soát người dùng chọn cho cặp bảng; áp dụng ở mọi lần chạy sau (kể cả chuỗi).
+    Chọn "tự động" cho cả mã và tiền thì xóa lựa chọn. Lựa chọn không dùng được (cột không
+    còn, không tách được mã) thì báo lỗi, không lưu."""
+    if request.left_table_id == request.right_table_id:
+        raise fail(422, "SAME_TABLE", "Hãy chọn hai bảng khác nhau.")
+    left, right = _table(session, request.left_table_id), _table(session, request.right_table_id)
+    chain = None
+    if request.chain_id is not None:
+        chain = workspaces.owned(session, session.get(ReconChain, request.chain_id))
+        if chain is None:
+            raise fail(404, "CHAIN_NOT_FOUND", "Không tìm thấy chuỗi đối soát.")
+    choice = ColumnChoice(
+        key=request.key,
+        key_left=request.key_left if request.key == "COLUMNS" else None,
+        key_right=request.key_right if request.key == "COLUMNS" else None,
+        amount_left=request.amount_left if request.amount_right else None,
+        amount_right=request.amount_right if request.amount_left else None,
+    )
+    view = _preview_view(session, left, right, None if choice.is_auto() else choice)
+    before = recon_service.column_choice(session, left.id, right.id)
+    setting = session.get(ReconSetting, (left.id, right.id))
+    if choice.is_auto():
+        if setting is not None:
+            session.delete(setting)
+    elif setting is None:
+        session.add(
+            ReconSetting(
+                left_table_id=left.id, right_table_id=right.id, choice=choice.to_json()
+            )
+        )
+    else:
+        setting.choice = choice.to_json()
+    pair = f"{audit.table_label(left)} ↔ {audit.table_label(right)}"
+    audit.record(
+        session,
+        "COLUMN_CHOICE",
+        "RECON_RUN",
+        left.id,
+        pair,
+        "Chọn cột đối soát: "
+        + (
+            "để hệ thống tự chọn."
+            if choice.is_auto()
+            else " ".join(view["config"]["description"][:2])
+        ),
+        before.to_json() if before else None,
+        None if choice.is_auto() else choice.to_json(),
+    )
+    rerun: dict[str, Any] | None = None
+    if chain is not None:
+        rerun = _rerun_chain(session, chain, background)
+    else:
+        session.commit()
+    return {**view, "rerun": rerun}
 
 
 @router.post("/recon/preview/explain")
@@ -945,16 +1064,23 @@ def _rerun(session: Session, run: ReconRun, background: BackgroundTasks) -> dict
     if run.chain_id:
         chain = session.get(ReconChain, run.chain_id)
         assert chain is not None
-        tables = [_table(session, uuid.UUID(table_id)) for table_id in chain.table_ids]
-        new_chain = recon_service.create_chain(session, tables, chain.label)
-        session.commit()
-        background.add_task(recon_service.execute_chain, new_chain.id)
-        return {"chain_id": str(new_chain.id), "run_id": None}
+        return _rerun_chain(session, chain, background)
     left, right = _table(session, run.left_table_id), _table(session, run.right_table_id)
     new_run = recon_service.create_run(session, left, right, ReconConfig.from_json(run.config))
     session.commit()
     background.add_task(recon_service.execute_run, new_run.id)
     return {"chain_id": None, "run_id": str(new_run.id)}
+
+
+def _rerun_chain(
+    session: Session, chain: ReconChain, background: BackgroundTasks
+) -> dict[str, Any]:
+    """Chạy lại cả chuỗi trên đúng các bảng của nó (tác vụ nền); trả về mã chuỗi mới."""
+    tables = [_table(session, uuid.UUID(table_id)) for table_id in chain.table_ids]
+    new_chain = recon_service.create_chain(session, tables, chain.label)
+    session.commit()
+    background.add_task(recon_service.execute_chain, new_chain.id)
+    return {"chain_id": str(new_chain.id), "run_id": None}
 
 
 # ---------------------------------------------------------------- ghép tay, gỡ ghép

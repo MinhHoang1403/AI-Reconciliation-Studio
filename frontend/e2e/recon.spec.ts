@@ -47,6 +47,17 @@ test("đối soát đơn cửa hàng với cổng thanh toán, ghi chú ngoại 
     await page.goto("/doi-soat");
     await page.getByLabel("Bảng ghi nhận (đơn hàng, giao dịch)").selectOption(ids[POS_FILE] ?? "");
     await page.getByLabel("Bảng đối chiếu (tiền về)").selectOption(ids[GATEWAY_FILE] ?? "");
+
+    // Chọn lại cột dùng để ghép: không dùng mã thì cấu hình đổi ngay; về "Tự chọn" như cũ.
+    const config = page.locator(".recon-setup .recon-config");
+    await config.locator("summary").click();
+    const keyChoice = config.getByLabel("Ghép theo mã");
+    await expect(keyChoice.locator('option[value="COLUMNS:order_id:order_id"]')).toHaveCount(1);
+    await keyChoice.selectOption("NONE");
+    await expect(config.locator(".recon-config__brief")).toContainText("Ghép theo số tiền và ngày");
+    await keyChoice.selectOption("AUTO");
+    await expect(config.locator(".recon-config__brief")).toContainText("Ghép theo mã đơn hàng");
+
     await page.getByRole("button", { name: /Chạy đối soát|Chạy lại/ }).click();
 
     await expect(page.getByRole("heading", { name: "Cần bạn xem 4 ca" })).toBeVisible();
@@ -65,6 +76,7 @@ test("đối soát đơn cửa hàng với cổng thanh toán, ghi chú ngoại 
     await page.goto("/lich-su");
     await expect(page.getByText(/Ghi chú cho Lệch tiền/).first()).toBeVisible();
     await expect(page.getByText(/Chạy đối soát\./).first()).toBeVisible();
+    await expect(page.getByText(/Chọn cột đối soát: để hệ thống tự chọn\./).first()).toBeVisible();
 
     const width = await horizontalOverflow(page);
     expect(width).toBeLessThanOrEqual(0);

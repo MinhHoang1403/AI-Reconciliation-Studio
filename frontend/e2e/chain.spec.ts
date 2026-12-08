@@ -89,6 +89,11 @@ test("đối soát cả chuỗi của một kỳ, chọn cặp cho ca mơ hồ",
     await page.getByRole("button", { name: /^Chờ tiền về/ }).click();
     await expect(page.getByText(/Kỳ sau sẽ tự ghép lại/).first()).toBeVisible();
 
+    // Cấu hình của cặp: mở ra thấy các cột chọn được (sao kê có nội dung nên tách mã được).
+    const pairConfig = page.locator(".pair-columns");
+    await pairConfig.locator("summary").click();
+    await expect(pairConfig.getByLabel("Ghép theo mã").locator('option[value="EXTRACT"]')).toHaveCount(1);
+
     const width = await horizontalOverflow(page);
     expect(width).toBeLessThanOrEqual(0);
   } finally {

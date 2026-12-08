@@ -348,6 +348,25 @@ class ReconChoice(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class ReconSetting(Base):
+    """Cột đối soát người dùng chọn cho một cặp bảng (thay lựa chọn tự động): cách ghép theo
+    mã và cột tiền. Áp dụng ở mọi lần chạy sau của cặp, kể cả trong chuỗi."""
+
+    __tablename__ = "recon_settings"
+
+    left_table_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("dataset_tables.id", ondelete="CASCADE"), primary_key=True
+    )
+    right_table_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("dataset_tables.id", ondelete="CASCADE"), primary_key=True
+    )
+    # Dạng ColumnChoice.to_json(): {"key": "AUTO|COLUMNS|EXTRACT|NONE", "key_left": …}
+    choice: Mapped[dict[str, Any]] = mapped_column()
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
 class MatchResult(Base):
     """Một kết quả đối soát: loại, các dòng hai bên, điểm, lý do và trạng thái ngoại lệ."""
 

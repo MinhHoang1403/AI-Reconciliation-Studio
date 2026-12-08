@@ -432,8 +432,33 @@ type Pair = { left_table_id: string; right_table_id: string };
 
 export const getReconTables = (signal?: AbortSignal) =>
   getJson<{ tables: ReconTable[]; suggested: Pair | null }>("/api/recon/tables", signal);
-export const previewRecon = (pair: Pair) =>
-  sendJson<{ left: ReconTable; right: ReconTable; config: ReconConfig }>("/api/recon/preview", "POST", pair);
+/** Cách ghép theo mã: tự chọn, cặp cột mã, tách mã từ nội dung chuyển khoản, không dùng mã. */
+export type KeyMode = "AUTO" | "COLUMNS" | "EXTRACT" | "NONE";
+export type ColumnChoice = {
+  key: KeyMode;
+  key_left: string | null;
+  key_right: string | null;
+  amount_left: string | null;
+  amount_right: string | null;
+};
+/** Các cột chọn được cho một cặp bảng, kèm con số hệ thống đã đo trên dữ liệu. */
+export type ColumnOptions = {
+  keys: { left: string; right: string; label: string; match_rate: number }[];
+  can_extract: boolean;
+  amounts: { left: string; right: string; label: string; equal_rate: number }[];
+  current: Omit<ColumnChoice, "key"> & { key: Exclude<KeyMode, "AUTO"> };
+};
+export type ReconPreview = {
+  left: ReconTable;
+  right: ReconTable;
+  config: ReconConfig;
+  columns: ColumnOptions;
+  choice: ColumnChoice | null;  // null: hệ thống tự chọn
+};
+export const previewRecon = (pair: Pair) => sendJson<ReconPreview>("/api/recon/preview", "POST", pair);
+/** Lưu cột đối soát cho cặp bảng (mọi lần chạy sau dùng); có `chain_id` thì chạy lại cả chuỗi. */
+export const saveColumnChoice = (body: Pair & Partial<ColumnChoice> & { chain_id?: string }) =>
+  sendJson<ReconPreview & { rerun: Rerun | null }>("/api/recon/settings", "PUT", body);
 export const explainPreview = (pair: Pair) => sendJson<{ text: string }>("/api/recon/preview/explain", "POST", pair);
 export const startRun = (
   body: Pair & { tolerance?: string; date_window_days?: number; excluded?: ReconConfig["excluded"] },

@@ -4,6 +4,7 @@ import { ArrowRight, ShieldAlert, ShieldCheck } from "lucide-react";
 import { getChain, getResults, type ReconChain, type ReconKind, type ReconResult, type ReconRun } from "../api";
 import { formatCount } from "../format";
 import { mergeSealChecks, type SealRing } from "../verification";
+import { PairColumns } from "./ColumnChoicePicker";
 import { ReconRunView, TodoGroups, formatDay, message, type ItemContext, type Rerun } from "./ReconRunView";
 import { VerificationSeal } from "./VerificationSeal";
 
@@ -213,6 +214,7 @@ export function ChainView({ chain, onChain, onRerun }: Props) {
         </div>
       )}
 
+      {ready && selected && <PairColumns key={selected.id} run={selected} chainId={chain.id} onRerun={onRerun} />}
       {ready && selected && (
         <ReconRunView key={selected.id} run={selected} onRun={replaceRun} onRerun={onRerun} chainId={chain.id} />
       )}
